@@ -1,0 +1,15 @@
+__pycache__/
+.venv/
+build/
+dist/
+*.spec
+*.exe
+*.xml
+*.sgn
+*.mxl
+*.zip
+*.xlsx
+!docs/UPDCHZ_1.1_Primer.xlsx
+*.msg
+*.sqlite
+.env*
