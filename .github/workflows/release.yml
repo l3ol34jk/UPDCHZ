@@ -22,4 +22,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$env:GITHUB_REF_NAME" "dist/UPDCHZ_$env:GITHUB_REF_NAME.exe" --verify-tag --title "UPDCHZ $env:GITHUB_REF_NAME" --generate-notes
+          $version = $env:GITHUB_REF_NAME
+          $asset = "UPDCHZ_$version.exe"
+          $assets = gh release view $version --json assets --jq '.assets[].name' 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if ($assets -notcontains $asset) { gh release upload $version "dist/$asset" }
+          } else {
+            gh release create "$env:GITHUB_REF_NAME" "dist/UPDCHZ_$env:GITHUB_REF_NAME.exe" --verify-tag --title "UPDCHZ $env:GITHUB_REF_NAME" --generate-notes
+          }
