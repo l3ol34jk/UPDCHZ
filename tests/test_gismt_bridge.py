@@ -1,0 +1,235 @@
+import unittest
+from unittest.mock import Mock
+from gismt_bridge import (clean_code, AuthSession, TrueApiReader,
+                          GisMtError, PROD, SANDBOX, STATUS_RU)
+
+
+def sscc(i):
+    first17 = str(i).zfill(17)
+    cd = (-sum(int(c) * (3 if p % 2 == 0 else 1)
+               for p, c in enumerate(reversed(first17)))) % 10
+    return '00' + first17 + str(cd)
+
+CONT, PAL, BOX = sscc(123456), sscc(223456), sscc(323456)
+KI1 = '010123456789012821SERIAL1'
+KI2 = '010123456789012821SERIAL2'
+KI3 = '010123456789012821SERIAL3'
+
+
+def item(c, status='INTRODUCED', owner='1234567890', child=None, *, has_children=False, **extra):
+    info = dict(cis=c, status=status, ownerInn=owner,
+                ownerName='Test Owner' if owner else None, **extra)
+    if has_children:
+        info['child'] = child if child is not None else []
+    return {'cisInfo': info}
+
+
+class Resp:
+    def __init__(self, value, status=200):
+        self.value, self.status_code = value, status
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f'HTTP {self.status_code}')
+    def json(self):
+        return self.value
+
+
+class FakeHttp:
+    def __init__(self, records):
+        self.records = records
+        self.calls = []
+    def get(self, url, **kwargs):
+        self.calls.append(('GET', url))
+        return Resp({'uuid':'test_uuid','data':'dGVzdA=='})
+    def post(self, url, **kwargs):
+        self.calls.append(('POST', url))
+        if url.endswith('/auth/simpleSignIn'):
+            self.login_payload = kwargs['json']
+            return Resp({'token':'test.JWT'})
+        if '/cises/info' in url:
+            self.read_payload = kwargs['json']
+            return Resp([self.records[c] for c in kwargs['json'] if c in self.records])
+        raise AssertionError('unexpected network URL')
+
+
+def make_reader(records):
+    transport = FakeHttp(records)
+    auth = AuthSession('1234567890','THUMBPRINT',base_url=SANDBOX,
+                       http=transport,signer=lambda content, thumb:'signed-test')
+    return TrueApiReader(auth), transport
+
+
+class CodeParsingTests(unittest.TestCase):
+    def test_sscc_prefix_and_checksum(self):
+        self.assertEqual(clean_code(CONT),CONT)
+        self.assertEqual(clean_code(CONT[2:]), CONT)
+        self.assertEqual(clean_code('(00)'+CONT[2:]), CONT)
+        self.assertEqual(clean_code(CONT+'2003'), CONT+'2003')
+
+    def test_bad_sscc_control(self):
+        bad = CONT[:-1] + str((int(CONT[-1])+1)%10)
+        with self.assertRaises(ValueError):
+            clean_code(bad)
+
+    def test_kiz(self):
+        self.assertEqual(clean_code(KI1), KI1)
+        self.assertEqual(clean_code(']d2'+KI1+'\x1d91ABC'), KI1)
+
+    def test_cyrillic_diagnostic(self):
+        with self.assertRaisesRegex(ValueError, 'SFM-SCAN-041'):
+            clean_code('010123456789012821АБВ')
+
+
+class AuthenticationTests(unittest.TestCase):
+    def test_signin_payload_and_reuse(self):
+        reader, http = make_reader({})
+        a = reader.auth.token()
+        b = reader.auth.token()
+        self.assertEqual(a,b)
+        self.assertEqual(http.login_payload, {
+            'uuid':'test_uuid', 'data':'signed-test',
+            'inn':'1234567890','unitedToken':False})
+        self.assertEqual(len([c for c in http.calls if c[1].endswith('/auth/key')]),1)
+
+    def test_host_allowlist(self):
+        with self.assertRaises(ValueError):
+            AuthSession('1234567890','x',base_url='https://evil.example')
+
+
+class ExpansionTests(unittest.TestCase):
+    def test_nested_three_levels_distinct_status_owner(self):
+        reader, http = make_reader({
+            CONT:item(CONT,child=[PAL],has_children=True),
+            PAL:item(PAL,child=[BOX],has_children=True),
+            BOX:item(BOX,child=[KI1,KI2,KI3],has_children=True),
+            KI1:item(KI1,status='INTRODUCED',owner='1111111111'),
+            KI2:item(KI2,status='APPLIED',owner='2222222222'),
+            KI3:item(KI3,status='RETIRED',owner='3333333333'),
+        })
+        result = reader.expand_sscc(CONT)
+        self.assertEqual(len(result.packages),3)
+        self.assertEqual(len(result.marks),3)
+        self.assertEqual({x['status'] for x in result.marks},
+                         {'INTRODUCED','APPLIED','RETIRED'})
+        self.assertEqual({x['owner_inn'] for x in result.marks},
+                         {'1111111111','2222222222','3333333333'})
+        self.assertEqual(result.marks[0]['path'],[CONT,PAL,BOX])
+        self.assertEqual(len([x for x in http.calls if '/cises/info' in x[1]]),4)
+
+    def test_not_infer_status_or_owner_from_parent(self):
+        reader, _ = make_reader({
+            CONT:item(CONT,child=[KI1],has_children=True),
+            KI1:item(KI1,status='APPLIED',owner=None),
+        })
+        result=reader.expand_sscc(CONT)
+        self.assertEqual(result.marks[0]['status'],'APPLIED')
+        self.assertIsNone(result.marks[0]['owner_inn'])
+        self.assertFalse(result.marks[0]['owner_verified'])
+
+    def test_unknown_leaf_from_missing_cis_response(self):
+        reader, _ = make_reader({CONT:item(CONT,child=[KI1],has_children=True)})
+        r = reader.expand_sscc(CONT)
+        self.assertEqual(r.marks[0]['status'],None)
+        self.assertFalse(r.marks[0]['verified'])
+
+    def test_disaggregated_package_not_pretend_current_children(self):
+        reader, _ = make_reader({CONT:item(CONT,status='DISAGGREGATION')})
+        r=reader.expand_sscc(CONT)
+        self.assertEqual(r.marks,[])
+        self.assertEqual(r.packages[0]['status_ru'],'Расформирован')
+        self.assertTrue(r.warnings)
+
+    def test_cycle_is_detected(self):
+        reader, _ = make_reader({
+            CONT:item(CONT,child=[PAL],has_children=True),
+            PAL:item(PAL,child=[CONT],has_children=True),
+        })
+        r=reader.expand_sscc(CONT)
+        self.assertTrue(any('Циклическ' in x for x in r.warnings))
+
+    def test_status_not_transferred_from_different_code(self):
+        reader, _=make_reader({KI1:item(KI2,status='INTRODUCED')})
+        r=reader.read([KI1])
+        self.assertIsNone(r[KI1].status)
+
+    def test_extended_sscc_base_only_match(self):
+        extended = CONT + '2003'
+        reader, http = make_reader({extended:item(CONT,child=[KI1],has_children=True),
+                                    KI1:item(KI1)})
+        r = reader.expand_sscc(extended)
+        self.assertEqual(len(r.marks), 1)
+        self.assertEqual(r.root_sscc, extended)
+        self.assertEqual(r.marks[0]['path'], [extended])
+
+    def test_conflicting_explicit_cis_rejected(self):
+        reader, _ = make_reader({KI1:{'requestedCis':KI1,
+                                     'cisInfo': {'cis':KI2,'status':'INTRODUCED',
+                                                 'ownerInn':'1234567890'}}})
+        info=reader.read([KI1])[KI1]
+        self.assertIsNone(info.status)
+        self.assertIsNone(info.owner_inn)
+
+    def test_duplicate_child_detected(self):
+        reader, _ = make_reader({CONT:item(CONT, child=[KI1,KI1], has_children=True),
+                                 KI1:item(KI1)})
+        r=reader.expand_sscc(CONT)
+        self.assertEqual(len(r.marks),1)
+        self.assertTrue(any('Повтор' in m for m in r.warnings))
+
+    def test_owner_preserved_on_not_in_circulation(self):
+        reader, _=make_reader({KI1:item(KI1,status='EMITTED',owner='9999999999')})
+        self.assertEqual(reader.read([KI1])[KI1].status_ru,'Эмитирован')
+        self.assertEqual(reader.read([KI1])[KI1].owner_inn,'9999999999')
+
+    def test_explicit_cis_not_found_only(self):
+        reader,_=make_reader({KI1:{'requestedCis':KI1,'errorCode':'cis_not_found'}})
+        self.assertEqual(reader.read([KI1])[KI1].status, 'NOT_FOUND')
+
+
+class IntegrationTests(unittest.TestCase):
+    def test_excel(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from openpyxl import load_workbook
+        from gismt_tk import save_result_xlsx
+        foreign = item(KI2, owner='0123456789')
+        foreign['cisInfo']['ownerName'] = '=1+2'
+        reader, _ = make_reader({BOX:item(BOX, child=[KI1,KI2,KI3],has_children=True),
+                                 KI1:item(KI1), KI2:foreign})
+        report = reader.expand_sscc(BOX)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'report.xlsx'
+            save_result_xlsx(report, path)
+            book = load_workbook(path)
+            self.assertEqual(len(book.sheetnames), 3)
+            self.assertEqual(book.worksheets[1]['A2'].value, BOX)
+            sheet = book.active
+            self.assertEqual([cell.value for cell in sheet['L'][1:]], ['Да','Нет','Неизвестно'])
+            self.assertEqual(sheet['E3'].value, '0123456789')
+            self.assertEqual(sheet['F3'].data_type, 's')
+            book.close()
+
+    def test_refresh(self):
+        reader, http = make_reader({})
+        http.post = Mock(side_effect=[Resp({'token':'first'}), Resp({},401),
+                                      Resp({'token':'second'}), Resp([item(KI1)])])
+        self.assertEqual(reader.read([KI1])[KI1].status, 'INTRODUCED')
+        self.assertEqual(http.post.call_count, 4)
+        self.assertEqual(http.post.call_args.kwargs['headers']['Authorization'], 'Bearer second')
+
+    def test_transport(self):
+        from unittest.mock import patch
+        from gismt_bridge import _Transport
+        with patch('gismt_bridge.HTTPSConnection') as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 307
+            with self.assertRaises(GisMtError):
+                _Transport().post(SANDBOX+'/cises/info', 10, params={'pg':'radio'},
+                                  json=[KI1]).raise_for_status()
+            conn.return_value.request.assert_called_once()
+            self.assertEqual(conn.return_value.request.call_args.args[1], '/cises/info?pg=radio')
+            conn.return_value.close.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()
