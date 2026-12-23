@@ -85,46 +85,87 @@ def _base_sscc(code: str) -> str | None:
 _CADES = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$request = [Console]::In.ReadToEnd()
-$request = $request | ConvertFrom-Json
-$store = New-Object -ComObject CAdESCOM.Store
-$store.Open(2, 'My', 2)
+$stage = 'input'
 try {
-    $available = @()
-    foreach ($cert in $store.Certificates) {
-        if (!$cert.HasPrivateKey()) { continue }
-        if ($cert.ValidFromDate -gt (Get-Date) -or $cert.ValidToDate -lt (Get-Date)) { continue }
-        if (!$request.thumb) {
-            $available += @{thumbprint=$cert.Thumbprint; subject=$cert.SubjectName}
-        } elseif ($cert.Thumbprint -eq $request.thumb) {
-            $signer = New-Object -ComObject CAdESCOM.CPSigner
-            $signer.Certificate = $cert
-            $signed = New-Object -ComObject CAdESCOM.CadesSignedData
-            $signed.ContentEncoding = 1
-            $signed.Content = $request.data
-            $signature = $signed.SignCades($signer, 1, $false, 0)
-            ConvertTo-Json -InputObject $signature -Compress
-            return
+    $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    if (!$request.thumb) {
+        $stage = 'windows'
+        $available = @()
+        $now = Get-Date
+        foreach ($cert in (Get-ChildItem Cert:\CurrentUser\My)) {
+            if ($cert.HasPrivateKey -and $cert.NotBefore -le $now -and $cert.NotAfter -gt $now) {
+                $available += @{thumbprint=$cert.Thumbprint; subject=$cert.Subject}
+            }
         }
+        ConvertTo-Json -InputObject $available -Compress
+        return
     }
-    if ($request.thumb) { throw 'Certificate unavailable' }
-    ConvertTo-Json -InputObject $available -Compress
-} finally { $store.Close() }
+    $stage = 'com'
+    $store = New-Object -ComObject CAdESCOM.Store
+    $stage = 'store'
+    $null = $store.Open(2, 'My', 2)
+    try {
+        $stage = 'find'
+        $found = $store.Certificates.Find(0, $request.thumb, $false)
+        if ($found.Count -lt 1) { throw 'Missing' }
+        $cert = $found.Item(1)
+        if ($cert.Thumbprint -ne $request.thumb) { throw 'Mismatch' }
+        $stage = 'signer'
+        $signer = New-Object -ComObject CAdESCOM.CPSigner
+        $signer.Certificate = $cert
+        $signed = New-Object -ComObject CAdESCOM.CadesSignedData
+        $signed.ContentEncoding = 1
+        $signed.Content = $request.data
+        $stage = 'sign'
+        $signature = $signed.SignCades($signer, 1, $false)
+        ConvertTo-Json -InputObject $signature -Compress
+    } finally { $null = $store.Close() }
+} catch {
+    $err = $_.Exception.GetBaseException()
+    @{stage=$stage; code=('0x{0:X8}' -f $err.HResult)} | ConvertTo-Json -Compress
+}
 """
+
+_STAGES = {
+    'input': 'Чтение параметров PowerShell',
+    'windows': 'Чтение личных сертификатов Windows',
+    'com': 'КриптоПро CAdESCOM недоступен. Проверьте установку КриптоПро ЭЦП Browser plug-in',
+    'store': 'Открытие хранилища КриптоПро',
+    'find': 'Выбранный сертификат не найден в КриптоПро',
+    'signer': 'Подключение ключа к КриптоПро',
+    'sign': 'Подпись не выполнена. Проверьте токен и подтверждение PIN в КриптоПро',
+}
 
 
 def _crypto(**request):
     if os.name != 'nt':
         raise GisMtError('Для УКЭП требуются Windows и КриптоПро CAdESCOM.')
-    exe = os.path.join(os.environ['SystemRoot'], 'System32', 'WindowsPowerShell',
-                       'v1.0', 'powershell.exe')
-    try:
-        process = subprocess.run([exe, '-NoProfile', '-NonInteractive', '-Command', _CADES],
-            input=json.dumps(request).encode('ascii'), capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW, timeout=120, check=True)
-        return json.loads(process.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise GisMtError('Проверьте КриптоПро, CAdESCOM, доступ к ключу и срок УКЭП.') from None
+    for folder in ('System32', 'SysWOW64'):
+        exe = os.path.join(os.environ['SystemRoot'], folder, 'WindowsPowerShell',
+                           'v1.0', 'powershell.exe')
+        if folder == 'SysWOW64' and not os.path.isfile(exe):
+            break
+        try:
+            process = subprocess.run([exe, '-NoProfile', '-NonInteractive', '-Command', _CADES],
+                input=json.dumps(request).encode('ascii'), capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW, timeout=120, check=True)
+            result = json.loads(process.stdout)
+        except subprocess.TimeoutExpired:
+            raise GisMtError('Время ожидания КриптоПро истекло (120 с).') from None
+        except subprocess.CalledProcessError as exc:
+            raise GisMtError(f'PowerShell завершился с кодом {exc.returncode}.') from None
+        except OSError as exc:
+            raise GisMtError(f'Запуск PowerShell: ошибка Windows {exc.winerror}.') from None
+        except ValueError:
+            raise GisMtError('Не удалось прочитать ответ PowerShell.') from None
+        if not isinstance(result, dict):
+            return result
+        stage = result.get('stage')
+        message = _STAGES.get(stage, 'Ошибка КриптоПро')
+        error = GisMtError(f"{message} ({folder}, {result.get('code')}).")
+        if stage != 'com':
+            raise error
+    raise error
 
 
 def list_certificates():
@@ -370,6 +411,15 @@ class TrueApiReader:
                                       "Ответ не сопоставлен с КИ/SSCC")))
         return {code: self._cache[code] for code in normalized}
 
+    def check_code(self, code):
+        code = clean_code(code)
+        if code.startswith('00'):
+            return self.expand_sscc(code)
+        state = self.read([code])[code]
+        result = HierarchyResult(code)
+        self._mark(result, code, state, state.parent, [state.parent] if state.parent else [])
+        return self._finish(result)
+
     def expand_sscc(self, root: str, *, max_depth: int = 8,
                     max_items: int = 20000) -> HierarchyResult:
         """Breadth-first hierarchy. Queries every SSCC AND EVERY leaf KI directly."""
@@ -435,15 +485,17 @@ class TrueApiReader:
                     declared_parent = seen_children[code]
                     if state.parent and state.parent != declared_parent:
                         result.warnings.append("Parent из ответа КМ не совпал с составом упаковки")
-                    result.marks.append({"km": code, "gtin": state.gtin,
-                                         "status": state.status, "status_ru": state.status_ru,
-                                         "owner_inn": state.owner_inn,
-                                         "owner_name": state.owner_name,
-                                         "parent_sscc": declared_parent,
-                                         "path": list(leaf_paths[code]),
-                                         "verified": state.status not in (None, "NOT_FOUND"),
-                                         "owner_verified": bool(state.owner_inn),
-                                         "note": state.note})
+                    self._mark(result, code, state, declared_parent, list(leaf_paths[code]))
+        return self._finish(result)
+
+    @staticmethod
+    def _mark(result, code, state, parent, path):
+        result.marks.append(dict(km=code, gtin=state.gtin, status=state.status,
+            status_ru=state.status_ru, owner_inn=state.owner_inn, owner_name=state.owner_name,
+            parent_sscc=parent, path=path, verified=state.status not in (None, "NOT_FOUND"),
+            note=state.note))
+
+    def _finish(self, result):
         for mark in result.marks:
             owner = str(mark['owner_inn'] or '')
             mark['owner_verified'] = bool(re.fullmatch(r'[0-9]{10}(?:[0-9]{2})?', owner))

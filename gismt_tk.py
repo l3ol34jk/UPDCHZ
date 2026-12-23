@@ -16,7 +16,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 
 from gismt_bridge import (
-    PROD, SANDBOX, list_certificates, AuthSession, TrueApiReader,
+    PROD, SANDBOX, clean_code, list_certificates, AuthSession, TrueApiReader,
 )
 
 
@@ -60,7 +60,8 @@ def save_result_xlsx(report, path, environment='', inn=''):
     issues.append(['Результат', 'Комментарий'])
     issues.append(['Источник', 'ГИС МТ True API: только чтение /cises/info'])
     issues.append(['Проверено', datetime.now().strftime('%Y-%m-%d %H:%M:%S')])
-    issues.append(['Исходная упаковка', report.root_sscc])
+    issues.append(['Проверяемый код', ''])
+    _text(issues.cell(issues.max_row, 2), report.root_sscc)
     issues.append(['КМ, извлечено', len(report.marks)])
     issues.append(['Контур', environment])
     issues.append(['ИНН для сравнения', inn])
@@ -85,13 +86,13 @@ def save_result_xlsx(report, path, environment='', inn=''):
 
 def open_gismt_window(parent):
     window = tk.Toplevel(parent)
-    window.title('UPDCHZ — КМ из SSCC · ГИС МТ (только чтение)')
+    window.title('UPDCHZ — Проверка КМ · ГИС МТ (только чтение)')
     window.geometry('900x495')
     window.minsize(630, 405)
     window.transient(parent)
     outer = ttk.Frame(window, padding=16)
     outer.pack(fill='both', expand=True)
-    ttk.Label(outer, text='Раскрыть транспортную упаковку и проверить КМ',
+    ttk.Label(outer, text='Проверка КМ · КИЗ или транспортная упаковка',
               font=('Times New Roman', 14, 'bold')).pack(anchor='w', pady=(0, 8))
     ttk.Label(outer, text=('Операция только читает статусы и владельцев через True API. '
                            'Никакой разагрегации, отправки документов и изменений в ГИС МТ.'),
@@ -112,7 +113,7 @@ def open_gismt_window(parent):
     ttk.Label(form,text='УКЭП:').grid(row=1,column=0,sticky='w',padx=4,pady=4)
     cert_combo = ttk.Combobox(form,textvariable=certificate,state='readonly',width=43)
     cert_combo.grid(row=1,column=1,columnspan=3,sticky='we')
-    ttk.Label(form,text='SSCC:').grid(row=2,column=0,sticky='w',padx=4,pady=4)
+    ttk.Label(form,text='КИЗ / КИТУ:').grid(row=2,column=0,sticky='w',padx=4,pady=4)
     ttk.Entry(form,textvariable=sscc,width=59).grid(row=2,column=1,columnspan=3,sticky='we')
     form.columnconfigure(3, weight=1)
     output = tk.Text(outer,height=9,wrap='word',state='disabled')
@@ -134,10 +135,11 @@ def open_gismt_window(parent):
             cert_combo['values'] = [f'…{c["thumbprint"][-8:]} {c["subject"]}' for c in certs]
             if certs:
                 cert_combo.current(0)
+                status.set(f'Найдено сертификатов: {len(certs)}. Выберите УКЭП для входа.')
             else:
-                status.set('Сертификаты с закрытым ключом не найдены в CurrentUser/My.')
+                status.set('Нет действующих сертификатов с ключом в Windows → Личное. Проверьте подключение токена.')
         except Exception as exc:
-            status.set(f'Ошибка сертификатов: {type(exc).__name__}')
+            status.set('Не удалось получить список УКЭП. Подробности выше.')
             write(str(exc))
 
     tasks = Queue()
@@ -149,9 +151,15 @@ def open_gismt_window(parent):
         if ix < 0 or ix >= len(certs):
             messagebox.showwarning('УКЭП','Выберите сертификат с доступным закрытым ключом.',parent=window)
             return
+        try:
+            AuthSession(inn.get().strip(), certs[ix]['thumbprint'], base_url=SANDBOX)
+            clean_code(sscc.get())
+        except ValueError as exc:
+            messagebox.showwarning('Проверка КМ',str(exc),parent=window)
+            return
         target = filedialog.asksaveasfilename(parent=window,defaultextension='.xlsx',
                                               filetypes=[('Excel','*.xlsx')],
-                                              initialfile='UPDCHZ_GISMT_SSCC.xlsx')
+                                              initialfile='UPDCHZ_GISMT_KM.xlsx')
         if not target:
             return
         if Path(target).exists() and not messagebox.askyesno('Заменить файл?',
@@ -168,9 +176,12 @@ def open_gismt_window(parent):
                 corp_inn, thumb, code, env, xlsx = data
                 base = PROD if env == 'Промышленный' else SANDBOX
                 auth = AuthSession(corp_inn, thumb, base_url=base)
-                report = TrueApiReader(auth).expand_sscc(code)
+                report = TrueApiReader(auth).check_code(code)
                 save_result_xlsx(report, xlsx, env, corp_inn)
-                tasks.put(('ok', xlsx, len(report.marks), len(report.packages),
+                root = (report.packages or report.marks)[0]
+                summary = ('КИТУ' if report.packages else 'КИЗ') + ': ' + root['status_ru']
+                summary += ' · ИНН владельца: ' + str(root['owner_inn'] or 'не подтверждён')
+                tasks.put(('ok', xlsx, summary, len(report.marks), len(report.packages),
                            list(report.warnings)))
             except Exception as exc:
                 tasks.put(('error', type(exc).__name__, str(exc)))
@@ -185,7 +196,8 @@ def open_gismt_window(parent):
                 in_progress['flag'] = False
                 run_button.configure(state='normal')
                 if result[0] == 'ok':
-                    _, target, marks, packages, warnings = result
+                    _, target, summary, marks, packages, warnings = result
+                    write(summary)
                     status.set(f'Проверено {marks} КМ, {packages} упаковок; предупреждений: {len(warnings)}')
                     write(f'Отчёт: {target}')
                     for issue in warnings[:12]:
@@ -200,7 +212,7 @@ def open_gismt_window(parent):
     buttons = ttk.Frame(outer)
     buttons.pack(anchor='w',pady=5)
     ttk.Button(buttons,text='Найти УКЭП',command=refresh).pack(side='left',padx=5)
-    run_button = ttk.Button(buttons,text='Проверить SSCC → Excel',command=run)
+    run_button = ttk.Button(buttons,text='Проверить КМ → Excel',command=run)
     run_button.pack(side='left',padx=5)
     ttk.Button(buttons,text='Закрыть',command=window.destroy).pack(side='left',padx=5)
     window.after(150,poll)
