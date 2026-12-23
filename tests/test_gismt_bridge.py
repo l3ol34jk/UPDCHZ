@@ -252,5 +252,63 @@ class CheckTests(unittest.TestCase):
         self.assertFalse(reader.check_code(KI2).marks[0]['verified'])
 
 
+class MixedCodes(unittest.TestCase):
+    def test_paste(self):
+        from gismt_batch import parse
+        special = KI2 + ',;!?'
+        self.assertEqual(parse([KI1+'\t'+BOX+'\r\n'+special+' '+KI1]),([KI1,BOX,special],[],1))
+
+    def test_excel(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from openpyxl import Workbook
+        from gismt_batch import cells, parse
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'demo.xlsx'
+            wb = Workbook()
+            wb.active.append(['КИЗ','ИдентТрансУпак'])
+            wb.active.append([KI1,BOX])
+            wb.create_sheet().append([KI2,1234567890123456789])
+            wb.save(path)
+            codes, errors, _ = parse(cells(path))
+            self.assertEqual(codes,[KI1,BOX,KI2])
+            self.assertEqual(len(errors),1)
+
+    def test_text(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from gismt_batch import cells, parse
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'demo.txt'
+            for codec in ('utf-8-sig','cp1251','utf-16'):
+                path.write_bytes(('КМ\r\n'+KI2+'\n'+PAL).encode(codec))
+                self.assertEqual(parse(cells(path)),([KI2,PAL],[],0))
+
+    def test_combined(self):
+        from gismt_batch import check_batch
+        from gismt_tk import report_name, save_result_xlsx
+        from io import BytesIO
+        from openpyxl import load_workbook
+        reader, http = make_reader({BOX:item(BOX,child=[KI1,KI2],has_children=True),
+                                    KI1:item(KI1), KI2:item(KI2), KI3:item(KI3)})
+        result = check_batch(reader,[KI1,BOX,KI3])
+        self.assertEqual(len(result.marks),3)
+        self.assertEqual(http.read_payload,[KI2])
+        self.assertRegex(report_name(),r'^gwirio \d\d\.\d\d\.\d{4}\.xlsx$')
+        buf = BytesIO()
+        save_result_xlsx(result,buf)
+        wb = load_workbook(buf)
+        self.assertEqual(wb.active.max_row,4)
+        self.assertEqual(wb['Транспортные упаковки']['A2'].value,BOX)
+        wb.close()
+
+    def test_invalid(self):
+        from gismt_batch import parse
+        codes, errors, _ = parse(['bad\n'+KI2+'\n'+KI1+'X'*25])
+        self.assertEqual(codes,[KI2])
+        self.assertEqual(len(errors),2)
+        self.assertNotIn('SSCC',errors[0])
+
+
 if __name__ == '__main__':
     unittest.main()
