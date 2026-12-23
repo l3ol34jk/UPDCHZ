@@ -1,0 +1,88 @@
+"""Mixed marking codes from clipboard, text and spreadsheet cells."""
+from pathlib import Path
+import re
+from openpyxl import load_workbook
+from gismt_bridge import HierarchyResult, clean_code
+
+
+def cells(path):
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext == '.txt':
+        raw = path.read_bytes()
+        if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+            yield raw.decode('utf-16')
+        else:
+            try:
+                yield raw.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                yield raw.decode('cp1251')
+    elif ext == '.xls':
+        import xlrd
+        book = xlrd.open_workbook(str(path), on_demand=True)
+        try:
+            for sheet in book.sheets():
+                for index in range(sheet.nrows):
+                    yield from sheet.row_values(index)
+        finally:
+            book.release_resources()
+    elif ext in ('.xlsx', '.xlsm'):
+        book = load_workbook(path, read_only=True, data_only=True)
+        try:
+            for sheet in book:
+                for row in sheet.values:
+                    yield from row
+        finally:
+            book.close()
+    else:
+        raise ValueError('Выберите XLSX, XLSM, XLS или TXT.')
+
+
+def parse(values):
+    codes, errors, repeats = {}, [], 0
+    for value in values:
+        if isinstance(value, (int, float)) and abs(value) >= 10**14:
+            errors.append('Длинное число в Excel. Загрузите исходный код в текстовом формате.')
+            continue
+        if not isinstance(value, str):
+            continue
+        for raw in re.split(r'[\r\n\t ]+', value.strip()):
+            if not raw or raw.lower() in ('киз','киту','sscc','иденттрансупак','км'):
+                continue
+            try:
+                code = clean_code(raw)
+                if code.startswith('00') and not re.fullmatch(r'[0-9]{20}[0-9\x1d]*', code):
+                    raise ValueError('Недопустимый формат транспортной упаковки.')
+                if code in codes:
+                    repeats += 1
+                codes[code] = None
+            except ValueError as exc:
+                errors.append(f'{raw[:90]} — {exc}')
+    return list(codes), errors, repeats
+
+
+def check_batch(reader, codes, progress=lambda message: None):
+    result = HierarchyResult(codes[0] if len(codes)==1 else f'Всего кодов: {len(codes)}')
+    for i in range(0, len(codes), reader.batch_size):
+        reader.read(codes[i:i+reader.batch_size])
+        progress(f'Запрошено {min(i+reader.batch_size,len(codes))} из {len(codes)}')
+    marks, packages = {}, {}
+    for code in codes:
+        if code.startswith('00'):
+            progress('Проверка вложений ' + code)
+            part = reader.expand_sscc(code)
+            for item in part.packages:
+                packages.setdefault(item['sscc'], item)
+            for mark in part.marks:
+                if mark['km'] in marks and marks[mark['km']]['parent_sscc'] != mark['parent_sscc']:
+                    result.warnings.append('Разные упаковки для ' + mark['km'])
+                marks.setdefault(mark['km'], mark)
+            result.warnings.extend(f'{code}: {warning}' for warning in part.warnings)
+    for code in codes:
+        if code.startswith('01') and code not in marks:
+            part = reader.check_code(code)
+            marks[code] = part.marks[0]
+            result.warnings.extend(f'{code}: {warning}' for warning in part.warnings)
+    result.marks = list(marks.values())
+    result.packages = list(packages.values())
+    return result

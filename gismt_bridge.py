@@ -53,12 +53,12 @@ def clean_code(code: str) -> str:
         value = "00" + value
     if value.startswith("00"):
         if len(value) < 20 or not re.fullmatch(r"[0-9]{18}", value[2:20]):
-            raise ValueError("У SSCC должно быть 18 цифр после AI 00.")
+            raise ValueError("У транспортной упаковки должно быть 18 цифр после AI 00.")
         digits = value[2:20]
         expected = (-sum(int(d) * (3 if i % 2 == 0 else 1)
                          for i, d in enumerate(reversed(digits[:17])))) % 10
         if int(digits[-1]) != expected:
-            raise ValueError("Неверная контрольная цифра SSCC по GS1 Mod10.")
+            raise ValueError("Неверная контрольная цифра транспортной упаковки по GS1 Mod10.")
         return value  # DO NOT trim extended GS1-128 including AI 20/22.
     if value.startswith("01"):
         if len(value) < 19 or not re.fullmatch(r"[0-9]{14}", value[2:16]) or value[16:18] != "21":
@@ -67,13 +67,9 @@ def clean_code(code: str) -> str:
         if not serial:
             raise ValueError("КИ не содержит серийный номер.")
         if len(serial) > 20:
-            # Same fallback used by ScanFlashMark for fixed 20-char serials.
-            # Requires verification for other types of serial in real data.
-            if GS not in value and len(value) > 38:
-                return value[:38]
             raise ValueError("Серийный номер КИ длиннее 20 символов.")
         return "01" + value[2:16] + "21" + serial
-    raise ValueError("Поддерживаются только КИ (01) и SSCC (00).")
+    raise ValueError("Поддерживаются только КИЗ (01) и Транспортные упаковки (00).")
 
 
 def _base_sscc(code: str) -> str | None:
@@ -408,7 +404,7 @@ class TrueApiReader:
                 self._cache[c] = (self._state(c, rows_c[0]) if len(rows_c) == 1 else
                                   self._state(c, None, reason=(
                                       "Неоднозначный ответ True API" if len(rows_c) > 1 else
-                                      "Ответ не сопоставлен с КИ/SSCC")))
+                                      "Ответ не сопоставлен с КИЗ или транспортной упаковкой")))
         return {code: self._cache[code] for code in normalized}
 
     def check_code(self, code):
@@ -427,7 +423,7 @@ class TrueApiReader:
             raise ValueError("Установите положительные ограничения обхода.")
         root = clean_code(root)
         if not root.startswith("00"):
-            raise ValueError("Для раскрытия требуется SSCC.")
+            raise ValueError("Для раскрытия требуется транспортная упаковка.")
         result = HierarchyResult(root)
         frontier = [(root, (root,))]
         visited_packages: set[str] = set()
@@ -451,7 +447,7 @@ class TrueApiReader:
                                         "owner_name": state.owner_name,
                                         "children_count": len(state.children) if state.children is not None else None})
                 if state.children is None:
-                    result.warnings.append("Не подтверждён состав SSCC на уровне " + str(depth))
+                    result.warnings.append("Не подтверждён состав транспортной упаковки на уровне " + str(depth))
                     continue
                 if state.status == "DISAGGREGATION":
                     result.warnings.append("Агрегат расформирован: состав может быть историческим")
@@ -459,12 +455,12 @@ class TrueApiReader:
                     if len(seen_children) >= max_items:
                         raise GisMtError("Достигнут лимит элементов при раскрытии упаковки.")
                     if child in path:
-                        result.warnings.append("Циклическая вложенность SSCC обнаружена")
+                        result.warnings.append("Циклическая вложенность транспортных упаковок обнаружена")
                         continue
                     previous = seen_children.get(child)
                     if previous is not None:
                         if previous != package:
-                            result.warnings.append("Код встречается у нескольких родительских SSCC")
+                            result.warnings.append("Код встречается у нескольких транспортных упаковок")
                         else:
                             result.warnings.append("Повтор одного кода внутри упаковки")
                         continue
