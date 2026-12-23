@@ -197,6 +197,12 @@ def _com_module():
     return pythoncom
 
 
+def _com_hresult(error):
+    info = getattr(error, 'excepinfo', None)
+    value = (info[5] if info and len(info) > 5 else None) or getattr(error, 'hresult', None)
+    return value & 0xffffffff if isinstance(value, int) else None
+
+
 def _direct_sign(data, thumb):
     """Call CAdESCOM in the worker's own apartment, without PowerShell."""
     import contextlib
@@ -220,7 +226,15 @@ def _direct_sign(data, thumb):
 
         store = create('Store')
         stage = 'store'
-        invoke(store,'Open',com.DISPATCH_METHOD,0,2,'My',2)
+        # Request a result VARIANT even for Open. Some COM adapters reject
+        # a null output pointer. Only retry E_POINTER before signing.
+        try:
+            invoke(store,'Open',com.DISPATCH_METHOD,1,2,'My',0)
+        except com.com_error as error:
+            if _com_hresult(error) != 0x80004003:
+                raise
+            store = create('Store')
+            invoke(store,'Open',com.DISPATCH_METHOD,1)
         opened = True
         stage = 'find'
         certs = invoke(store,'Certificates',com.DISPATCH_PROPERTYGET,1)
@@ -247,8 +261,7 @@ def _direct_sign(data, thumb):
     except GisMtError:
         raise
     except Exception as exc:
-        details = getattr(exc,'excepinfo',None)
-        hr = (details[5] if details else None) or getattr(exc,'hresult',None)
+        hr = _com_hresult(exc)
         reason = f'0x{hr & 0xffffffff:08X}' if hr else type(exc).__name__
         if isinstance(exc,AttributeError) and getattr(exc,'name',None):
             reason += ': ' + exc.name
@@ -259,7 +272,7 @@ def _direct_sign(data, thumb):
     finally:
         if opened:
             with contextlib.suppress(Exception):
-                invoke(store,'Close',com.DISPATCH_METHOD,0)
+                invoke(store,'Close',com.DISPATCH_METHOD,1)
         if initialized:
             com.CoUninitialize()
 

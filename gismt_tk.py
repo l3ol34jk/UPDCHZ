@@ -197,6 +197,30 @@ def result_summary(report, repeats=0, skipped=0):
                      f'Повторов: {repeats} · пропущено: {skipped} · предупреждений: {len(report.warnings)}'])
 
 
+def log_rows(rows=7):
+    return max(2, min(24, rows))
+
+
+def load_log_rows():
+    try:
+        return log_rows(int(inn_path().with_name('log_rows.txt').read_text('ascii')))
+    except (OSError, ValueError):
+        return 7
+
+
+def save_log_rows(rows):
+    path = inn_path().with_name('log_rows.txt')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    name = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(str(log_rows(rows)).encode('ascii'))
+        os.replace(name, path)
+    finally:
+        name.unlink(missing_ok=True)
+
+
 def build_gismt_panel(parent):
     win = parent.winfo_toplevel()
     panel = ttk.Frame(parent)
@@ -221,15 +245,35 @@ def build_gismt_panel(parent):
     combo = ttk.Combobox(panel,state='readonly',width=46)
     combo.grid(row=2,column=1,sticky='ew')
     full(ttk.Label(panel,text='КИЗ и КИТУ · один код на строку или ячейку Excel'),3)
-    entry = ScrolledText(panel,height=4,width=78,wrap='none')
-    full(entry,4)
+    from tkinter.font import Font
+    panes = tk.PanedWindow(panel, orient='vertical', sashwidth=9, sashrelief='raised',
+                           showhandle=True, opaqueresize=True, borderwidth=0)
+    full(panes,4)
+    upper = ttk.Frame(panes)
+    tools = ttk.Frame(upper)
+    tools.pack(side='bottom',fill='x',pady=4)
+    entry = ScrolledText(upper,height=4,width=78,wrap='none')
+    entry.pack(fill='both',expand=True)
     clipboard(entry)
-    tools = ttk.Frame(panel)
-    full(tools,5)
-    log = ScrolledText(panel,height=3,width=78,wrap='word',state='disabled')
-    full(log,6)
+    lower = ttk.Frame(panes)
+    rows = load_log_rows()
+    log = ScrolledText(lower,height=rows,width=78,wrap='word',state='disabled')
+    log.pack(fill='both',expand=True)
+    line = Font(root=win,font=log.cget('font')).metrics('linespace')
+    margin = max(0,log.winfo_reqheight()-rows*line)
+    panes.add(upper,minsize=60,stretch='always')
+    panes.add(lower,minsize=2*line+margin,stretch='never')
     status = tk.StringVar()
     full(ttk.Label(panel,textvariable=status,wraplength=790),7)
+
+    def resized(event):
+        count = round((lower.winfo_height()-margin)/line)
+        try:
+            save_log_rows(count)
+        except OSError:
+            status.set('Не удалось сохранить высоту журнала.')
+
+    panes.bind('<ButtonRelease-1>',lambda event: panes.after_idle(resized, event),add='+')
     actions = ttk.Frame(panel)
     full(actions,8)
     certs, tasks = [], Queue()
