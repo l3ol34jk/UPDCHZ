@@ -353,5 +353,43 @@ class OutlineTests(unittest.TestCase):
             self.assertEqual(repeats,2)
 
 
+class DesktopTests(unittest.TestCase):
+    def test_remember_inn(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from gismt_tk import load_inn, save_inn
+        with TemporaryDirectory() as tmp, patch.dict('os.environ',LOCALAPPDATA=tmp):
+            self.assertEqual(load_inn(),'')
+            save_inn('0123456789')
+            save_inn('123')
+            self.assertEqual(load_inn(),'0123456789')
+            save_inn('012345678901')
+            self.assertEqual(load_inn(),'012345678901')
+            save_inn('')
+            self.assertEqual(load_inn(),'')
+
+    def simulate(self, stage):
+        from unittest.mock import patch
+        import gismt_bridge as bridge
+        import json
+        with patch.object(bridge,'os') as system, patch.object(bridge,'subprocess') as proc:
+            system.name='nt'
+            system.path.isfile.return_value=True
+            proc.run.side_effect=[Mock(stdout=json.dumps(dict(stage=stage,code='0x80004003'))),
+                                  Mock(stdout='"test-signature"')]
+            try:
+                return bridge._crypto(thumb='test',data='dGVzdA==')
+            finally:
+                self.assertEqual(proc.run.call_count, 2 if stage=='store' else 1)
+
+    def test_open_error_retries(self):
+        self.assertEqual(self.simulate('store'),'test-signature')
+
+    def test_sign_error_does_not_retry(self):
+        with self.assertRaisesRegex(GisMtError,'0x80004003'):
+            self.simulate('sign')
+
+
 if __name__ == '__main__':
     unittest.main()
