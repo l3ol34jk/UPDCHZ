@@ -1,6 +1,6 @@
-"""Optional Tkinter UI for UPDCHZ: independent read-only GIS MT SSCC checking.
+"""Embedded read-only GIS MT panel for UPDCHZ.
 
-Call open_gismt_window(root) from the current UPDCHZ.pyw window().
+Call build_gismt_panel from the main window.
 The legacy UПД XML, ZIP, duplication detection and export are not modified.
 """
 from __future__ import annotations
@@ -130,12 +130,32 @@ def clipboard(widget):
     return paste
 
 
-def open_gismt_window(parent, upd_path=None):
-    win = tk.Toplevel(parent)
-    win.title('UPDCHZ 1.5 · Проверка КМ')
-    win.transient(parent)
-    panel = ttk.Frame(win,padding=14)
-    panel.pack(fill='both',expand=True)
+def inn_path():
+    return Path(os.getenv('LOCALAPPDATA') or Path.home()) / 'UPDCHZ' / 'inn.txt'
+
+
+def load_inn():
+    try:
+        value = inn_path().read_text(encoding='ascii').strip()
+        return value if value.isdecimal() and len(value) in (10,12) else ''
+    except (OSError, UnicodeError):
+        return ''
+
+
+def save_inn(value):
+    value = value.strip()
+    path = inn_path()
+    if not value:
+        path.unlink(missing_ok=True)
+    elif value.isascii() and value.isdecimal() and len(value) in (10,12):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(value,encoding='ascii')
+
+
+def build_gismt_panel(parent):
+    win = parent.winfo_toplevel()
+    panel = ttk.Frame(parent)
+    panel.pack(fill='both', expand=True)
     panel.columnconfigure(1,weight=1)
     panel.rowconfigure(4,weight=1)
     def label(text,row):
@@ -146,18 +166,19 @@ def open_gismt_window(parent, upd_path=None):
                    font=('Times New Roman',14,'bold')),0)
     label('ИНН',1)
     inn = ttk.Entry(panel)
-    inn.grid(row=1,column=1,sticky='ew')
-    ttk.Button(panel,text='Вставить ИНН',command=clipboard(inn)).grid(row=1,column=2,padx=4)
+    inn.grid(row=1,column=1,columnspan=2,sticky='ew')
+    clipboard(inn)
+    inn.insert(0,load_inn())
     label('УКЭП',2)
     combo = ttk.Combobox(panel,state='readonly',width=46)
     combo.grid(row=2,column=1,sticky='ew')
     full(ttk.Label(panel,text='КИЗ и КИТУ · один код на строку или ячейку Excel'),3)
-    entry = ScrolledText(panel,height=5,width=82,wrap='none')
+    entry = ScrolledText(panel,height=4,width=78,wrap='none')
     full(entry,4)
     paste = clipboard(entry)
     tools = ttk.Frame(panel)
     full(tools,5)
-    log = ScrolledText(panel,height=3,width=82,wrap='word',state='disabled')
+    log = ScrolledText(panel,height=3,width=78,wrap='word',state='disabled')
     full(log,6)
     status = tk.StringVar()
     full(ttk.Label(panel,textvariable=status,wraplength=790),7)
@@ -172,29 +193,60 @@ def open_gismt_window(parent, upd_path=None):
         log.see('end')
         log.configure(state='disabled')
 
+    def remember(event=None):
+        try:
+            save_inn(inn.get())
+        except OSError:
+            write('Не удалось сохранить ИНН в профиле Windows.')
+    inn.bind('<FocusOut>', remember)
+
     def refresh():
+        if busy or find.instate(['disabled']):
+            return
+        find.configure(state='disabled')
         certs.clear()
         combo.set('')
         combo['values'] = ()
-        try:
-            certs.extend(list_certificates())
+        status.set('Поиск сертификатов Windows…')
+        answers = Queue()
+
+        def scan():
+            try:
+                answers.put(list_certificates())
+            except Exception as exc:
+                answers.put(exc)
+
+        def finish():
+            try:
+                result = answers.get_nowait()
+            except Empty:
+                win.after(100, finish)
+                return
+            find.configure(state='normal')
+            if isinstance(result, Exception):
+                write(result)
+                status.set('Не удалось получить список УКЭП.')
+                return
+            certs.extend(result)
             combo['values'] = [f"…{c['thumbprint'][-8:]} {c['subject']}" for c in certs]
             if certs:
                 combo.current(0)
                 status.set(f'Сертификатов: {len(certs)}. Выберите УКЭП для входа.')
             else:
                 status.set('В личном хранилище Windows нет действующих сертификатов с ключом.')
-        except Exception as exc:
-            write(exc)
-            status.set('Не удалось получить список УКЭП.')
 
-    def add_files(paths=None):
+        threading.Thread(target=scan, daemon=True).start()
+        finish()
+
+    def add_files(paths=None, upd_only=False):
         paths = paths or filedialog.askopenfilenames(parent=win,title='Добавить коды',
             filetypes=[('Excel и текст','*.xlsx *.xlsm *.xls *.txt'),('Excel','*.xlsx *.xlsm *.xls'),('Блокнот','*.txt')])
         for path in paths:
             try:
-                codes, errors, repeats = parse(cells(path, upd_only=bool(upd_path and str(path)==str(upd_path))))
+                codes, errors, repeats = parse(cells(path, upd_only=upd_only))
                 if codes:
+                    if upd_only:
+                        entry.delete('1.0','end')
                     entry.insert('end', ('\n' if entry.get('1.0','end-1c').strip() else '')+'\n'.join(codes))
                 write(f'{Path(path).name}: добавлено {len(codes)}, повторов {repeats}, пропущено {len(errors)}')
                 if errors:
@@ -210,6 +262,7 @@ def open_gismt_window(parent, upd_path=None):
         try:
             if combo.current()<0:
                 raise ValueError('Выберите сертификат УКЭП.')
+            remember()
             tax = inn.get().strip()
             auth = AuthSession(tax,certs[combo.current()]['thumbprint'],base_url=PROD)
             codes, errors, repeats = parse([entry.get('1.0','end-1c')])
@@ -265,20 +318,21 @@ def open_gismt_window(parent, upd_path=None):
                 win.after(120,poll)
         poll()
 
-    def close():
-        if not busy:
-            win.destroy()
-        else:
-            status.set('Дождитесь завершения проверки.')
-    win.protocol('WM_DELETE_WINDOW',close)
-    ttk.Button(panel,text='Найти УКЭП',command=refresh).grid(row=2,column=2,padx=4)
+    def load_upd(path):
+        if busy:
+            status.set('Сначала дождитесь окончания проверки.')
+            return
+        if entry.get('1.0','end-1c').strip() and not messagebox.askyesno(
+                'Коды из УПД','Заменить текущий список кодами из выгрузки?',parent=win):
+            return
+        add_files([path], upd_only=True)
+
+    find = ttk.Button(panel,text='Найти УКЭП',command=refresh)
+    find.grid(row=2,column=2,padx=4)
     for name,cmd in [('Добавить Excel / TXT',add_files),('Вставить коды',paste),
                      ('Очистить',lambda:entry.delete('1.0','end'))]:
         ttk.Button(tools,text=name,command=cmd).pack(side='left',padx=3)
     run = ttk.Button(actions,text='Проверить КМ → Excel',command=start)
     run.pack(side='left',padx=3,ipady=4)
-    ttk.Button(actions,text='Закрыть',command=close).pack(side='right')
-    refresh()
-    if upd_path:
-        add_files([upd_path])
-    return win
+    win.after(150,refresh)
+    return load_upd, remember, lambda: busy

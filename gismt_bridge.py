@@ -99,7 +99,17 @@ try {
     $stage = 'com'
     $store = New-Object -ComObject CAdESCOM.Store
     $stage = 'store'
-    $null = $store.Open(2, 'My', 2)
+    # Open CurrentUser/My read-only. Some COM adapters fail when
+    # PowerShell supplies optional parameters through the normal binder.
+    try {
+        $null = $store.Open(2, 'My', 0)
+    } catch {
+        $stage = 'com'
+        $store = New-Object -ComObject CAdESCOM.Store
+        $stage = 'store'
+        $null = $store.GetType().InvokeMember('Open',
+            [Reflection.BindingFlags]::InvokeMethod, $null, $store, [object[]]@())
+    }
     try {
         $stage = 'find'
         $found = $store.Certificates.Find(0, $request.thumb, $false)
@@ -136,13 +146,14 @@ _STAGES = {
 def _crypto(**request):
     if os.name != 'nt':
         raise GisMtError('Для УКЭП требуются Windows и КриптоПро CAdESCOM.')
+    failures = []
     for folder in ('System32', 'SysWOW64'):
         exe = os.path.join(os.environ['SystemRoot'], folder, 'WindowsPowerShell',
                            'v1.0', 'powershell.exe')
         if folder == 'SysWOW64' and not os.path.isfile(exe):
             break
         try:
-            process = subprocess.run([exe, '-NoProfile', '-NonInteractive', '-Command', _CADES],
+            process = subprocess.run([exe, '-STA', '-NoProfile', '-NonInteractive', '-Command', _CADES],
                 input=json.dumps(request).encode('ascii'), capture_output=True,
                 creationflags=subprocess.CREATE_NO_WINDOW, timeout=120, check=True)
             result = json.loads(process.stdout)
@@ -158,10 +169,10 @@ def _crypto(**request):
             return result
         stage = result.get('stage')
         message = _STAGES.get(stage, 'Ошибка КриптоПро')
-        error = GisMtError(f"{message} ({folder}, {result.get('code')}).")
-        if stage != 'com':
-            raise error
-    raise error
+        failures.append(f"{message} ({folder}, {result.get('code')}).")
+        if stage not in ('com', 'store', 'find'):
+            break
+    raise GisMtError(' '.join(failures))
 
 
 def list_certificates():
