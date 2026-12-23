@@ -359,7 +359,7 @@ class DesktopTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
         from gismt_tk import load_inn, save_inn
-        with TemporaryDirectory() as tmp, patch.dict('os.environ',LOCALAPPDATA=tmp):
+        with TemporaryDirectory() as tmp, patch.dict('os.environ',LOCALAPPDATA=tmp, USERPROFILE=tmp):
             self.assertEqual(load_inn(),'')
             save_inn('0123456789')
             save_inn('123')
@@ -389,6 +389,63 @@ class DesktopTests(unittest.TestCase):
     def test_sign_error_does_not_retry(self):
         with self.assertRaisesRegex(GisMtError,'0x80004003'):
             self.simulate('sign')
+
+
+class SeparateExportTests(unittest.TestCase):
+    def test_summary(self):
+        from gismt_tk import result_summary
+        reader,_ = make_reader({BOX:item(BOX,status='DISAGGREGATION',has_children=True,child=[KI1,KI2,KI3]),
+                                KI1:item(KI1), KI2:item(KI2,status='RETIRED')})
+        text = result_summary(reader.expand_sscc(BOX),2)
+        for part in ('КИЗ: 3','Транспортные упаковки: 1','Разагрегировано: 1',
+                     'В обороте: 1','Выведено из оборота: 1','Статус не подтверждён: 1','Повторов: 2'):
+            self.assertIn(part,text)
+
+    def test_inn_secondary_location(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from gismt_tk import load_inn,save_inn
+        with TemporaryDirectory() as tmp:
+            blocked = Path(tmp)/'blocked'
+            blocked.touch()
+            with patch.dict('os.environ',LOCALAPPDATA=str(blocked), USERPROFILE=tmp):
+                self.assertTrue(save_inn('0123456789'))
+                self.assertEqual(load_inn(),'0123456789')
+                save_inn('')
+                self.assertEqual(load_inn(),'')
+
+    def test_direct_signature(self):
+        from unittest.mock import patch
+        from gismt_bridge import sign_auth_challenge
+        with patch('gismt_bridge._direct_sign',return_value='abc\r\n') as direct, patch('gismt_bridge._crypto') as fallback:
+            self.assertEqual(sign_auth_challenge('dGVzdA==','DEMO'),'abc')
+            direct.assert_called_once()
+            fallback.assert_not_called()
+
+    def test_no_retry_after_signing(self):
+        from unittest.mock import patch
+        from gismt_bridge import sign_auth_challenge
+        with patch('gismt_bridge._direct_sign',side_effect=GisMtError('cancel')), patch('gismt_bridge._crypto') as fallback:
+            with self.assertRaises(GisMtError):
+                sign_auth_challenge('dGVzdA==','DEMO')
+            fallback.assert_not_called()
+
+    def test_export_without_network(self):
+        from gismt_tk import save_result_xlsx
+        from io import BytesIO
+        from openpyxl import load_workbook
+        reader,transport = make_reader({KI1:item(KI1)})
+        report = reader.check_code(KI1)
+        report.checked_at='2026-01-01 10:00:00'
+        calls = list(transport.calls)
+        for _ in range(2):
+            stream = BytesIO()
+            save_result_xlsx(report,stream)
+            wb = load_workbook(stream)
+            self.assertEqual(wb['Предупреждения']['B3'].value,report.checked_at)
+            wb.close()
+        self.assertEqual(transport.calls,calls)
 
 
 if __name__ == '__main__':
