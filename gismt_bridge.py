@@ -201,6 +201,7 @@ def _direct_sign(data, thumb):
     """Call CAdESCOM in the worker's own apartment, without PowerShell."""
     import contextlib
     stage = 'com'
+    operation = 'pythoncom'
     initialized = opened = False
     try:
         com = _com_module()
@@ -208,10 +209,13 @@ def _direct_sign(data, thumb):
         initialized = True
 
         def create(name):
-            return com.CoCreateInstance(com.CLSIDFromProgID('CAdESCOM.' + name),
-                                        None,com.CLSCTX_INPROC_SERVER,com.IID_IDispatch)
+            nonlocal operation
+            operation = 'CAdESCOM.' + name
+            return com.CoCreateInstance(operation, None, com.CLSCTX_SERVER, com.IID_IDispatch)
 
         def invoke(obj, name, flags, result, *args):
+            nonlocal operation
+            operation = name
             return obj.Invoke(obj.GetIDsOfNames(0,name),0,flags,result,*args)
 
         store = create('Store')
@@ -229,7 +233,12 @@ def _direct_sign(data, thumb):
             raise GisMtError('Отпечаток выбранной УКЭП не совпал.')
         stage = 'signer'
         signer = create('CPSigner')
-        invoke(signer,'Certificate',com.DISPATCH_PROPERTYPUTREF,0,cert)
+        try:
+            invoke(signer,'Certificate',com.DISPATCH_PROPERTYPUTREF,0,cert)
+        except com.com_error as error:
+            if error.hresult not in (-2147352573, -2147352571):
+                raise
+            invoke(signer,'Certificate',com.DISPATCH_PROPERTYPUT,0,cert)
         signed = create('CadesSignedData')
         invoke(signed,'ContentEncoding',com.DISPATCH_PROPERTYPUT,0,1)
         invoke(signed,'Content',com.DISPATCH_PROPERTYPUT,0,data)
@@ -241,7 +250,9 @@ def _direct_sign(data, thumb):
         details = getattr(exc,'excepinfo',None)
         hr = (details[5] if details else None) or getattr(exc,'hresult',None)
         reason = f'0x{hr & 0xffffffff:08X}' if hr else type(exc).__name__
-        message = f'КриптоПро напрямую: {_STAGES[stage]} ({reason})'
+        if isinstance(exc,AttributeError) and getattr(exc,'name',None):
+            reason += ': ' + exc.name
+        message = f'КриптоПро напрямую: {operation} ({reason})'
         if stage == 'sign':
             raise GisMtError(message) from None
         raise _SetupFailure(message) from None
