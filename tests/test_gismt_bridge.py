@@ -201,9 +201,9 @@ class IntegrationTests(unittest.TestCase):
             path = Path(tmp)/'report.xlsx'
             save_result_xlsx(report, path)
             book = load_workbook(path)
-            self.assertEqual(len(book.sheetnames), 3)
-            self.assertEqual(book.worksheets[1]['A2'].value, BOX)
-            sheet = book.active
+            self.assertEqual(len(book.sheetnames), 4)
+            self.assertEqual(book['Транспортные упаковки']['A2'].value, BOX)
+            sheet = book['КМ и владельцы']
             self.assertEqual([cell.value for cell in sheet['L'][1:]], ['Да','Нет','Неизвестно'])
             self.assertEqual(sheet['E3'].value, '0123456789')
             self.assertEqual(sheet['F3'].data_type, 's')
@@ -298,7 +298,7 @@ class MixedCodes(unittest.TestCase):
         buf = BytesIO()
         save_result_xlsx(result,buf)
         wb = load_workbook(buf)
-        self.assertEqual(wb.active.max_row,4)
+        self.assertEqual(wb['КМ и владельцы'].max_row,4)
         self.assertEqual(wb['Транспортные упаковки']['A2'].value,BOX)
         wb.close()
 
@@ -308,6 +308,49 @@ class MixedCodes(unittest.TestCase):
         self.assertEqual(codes,[KI2])
         self.assertEqual(len(errors),2)
         self.assertNotIn('SSCC',errors[0])
+
+
+class OutlineTests(unittest.TestCase):
+    def test_nested_outline(self):
+        from gismt_batch import check_batch
+        from gismt_tk import save_result_xlsx
+        from openpyxl import load_workbook
+        from io import BytesIO
+        reader,_ = make_reader({PAL:item(PAL,child=[BOX],has_children=True),
+            BOX:item(BOX,child=[KI1,KI2],has_children=True),KI1:item(KI1),
+            KI2:item(KI2,status='RETIRED'),KI3:item(KI3,status='APPLIED')})
+        report = check_batch(reader,[BOX,PAL,KI1,KI3])
+        buf = BytesIO()
+        save_result_xlsx(report,buf,inn='1234567890')
+        book = load_workbook(buf)
+        sheet = book.active
+        self.assertEqual(sheet.title,'Статусы')
+        self.assertFalse(sheet.sheet_properties.outlinePr.summaryBelow)
+        self.assertTrue(sheet.sheet_view.showOutlineSymbols)
+        self.assertEqual([sheet.row_dimensions[i].outlineLevel for i in range(2,9)],[0,1,2,3,3,0,1])
+        self.assertEqual([c.value for c in sheet['B'][1:]],[None,PAL,BOX,KI1,KI2,None,KI3])
+        self.assertEqual(sheet['A6'].value,'Выбыл из оборота')
+        self.assertNotEqual(sheet['A6'].fill.fgColor.rgb,sheet['A5'].fill.fgColor.rgb)
+        self.assertEqual(sheet['B3'].data_type,'s')
+        book.close()
+
+    def test_upd_transfer(self):
+        from gismt_batch import cells, parse
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import runpy
+        export = runpy.run_path(str(Path(__file__).resolve().parents[1]/'UPDCHZ.pyw'))['export']
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for i in range(2):
+                (folder/f'ON_NSCHFDOPPR_{i}.xml').write_text(
+                    f'<Файл><СвСчФакт НомерДок="{i}"/><НомСредИдентТов ИдентТрансУпак="{BOX}"><КИЗ>{KI1}</КИЗ></НомСредИдентТов></Файл>',encoding='utf-8')
+            saved = []
+            export(folder,folder/'result.xlsx',on_saved=saved.append)
+            codes, errors, repeats = parse(cells(saved[0],upd_only=True))
+            self.assertEqual(set(codes), {BOX,KI1})
+            self.assertEqual(errors,[])
+            self.assertEqual(repeats,2)
 
 
 if __name__ == '__main__':
