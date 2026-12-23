@@ -448,5 +448,87 @@ class SeparateExportTests(unittest.TestCase):
         self.assertEqual(transport.calls,calls)
 
 
+class DirectComTests(unittest.TestCase):
+    def simulate(self, thumb, fail_at=None):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from gismt_bridge import sign_auth_challenge
+        calls = self.calls = []
+
+        class ComError(Exception):
+            excepinfo = (0,None,None,None,0,-2147467261)
+
+        class Dispatch:
+            def GetIDsOfNames(self, locale, name):
+                return name
+
+            def Invoke(self, name, locale, flags, result, *args):
+                calls.append((name,args))
+                if name == fail_at and args:
+                    raise ComError()
+                if name in ('Certificates','Find','Item'):
+                    return Dispatch()
+                if name == 'Count':
+                    return 1
+                if name == 'Thumbprint':
+                    return 'DEMO'
+                if name == 'SignCades':
+                    return 'signed-test'
+
+        def create(name,outer,context,iid):
+            calls.append((name,()))
+            return Dispatch()
+
+        # Only expose methods available in pythoncom, not a permissive Mock.
+        com = SimpleNamespace(com_error=ComError, CoInitialize=lambda:None,CoUninitialize=lambda:None,
+            CoCreateInstance=create,CLSCTX_SERVER=21,IID_IDispatch='IDispatch',
+            DISPATCH_METHOD=1,DISPATCH_PROPERTYGET=2,DISPATCH_PROPERTYPUT=4,
+            DISPATCH_PROPERTYPUTREF=8)
+        with patch('gismt_bridge._com_module',return_value=com), patch(
+                'gismt_bridge._crypto',side_effect=AssertionError('unexpected fallback')):
+            return sign_auth_challenge('dGVzdA==',thumb)
+
+    def test_com_flow(self):
+        self.assertEqual(self.simulate('DEMO'),'signed-test')
+        self.assertEqual(self.calls[0][0],'CAdESCOM.Store')
+        self.assertIn(('Open',(2,'My',0)),self.calls)
+        self.assertIn(('Content',('dGVzdA==',)),self.calls)
+        self.assertEqual([a[1:] for n,a in self.calls if n=='SignCades'],[(1,False,0)])
+        self.assertEqual(self.calls[-1][0],'Close')
+
+    def test_open_pointer_error(self):
+        self.assertEqual(self.simulate('DEMO','Open'),'signed-test')
+        self.assertEqual([a for n,a in self.calls if n=='Open'],[(2,'My',0),()])
+        self.assertEqual(sum(n=='SignCades' for n,a in self.calls),1)
+
+    def test_pointer_error_during_sign_never_retries(self):
+        with self.assertRaisesRegex(GisMtError,'0x80004003'):
+            self.simulate('DEMO','SignCades')
+        self.assertEqual(sum(n=='SignCades' for n,a in self.calls),1)
+        self.assertEqual(self.calls[-1][0],'Close')
+
+    def test_wrong_certificate_never_signed(self):
+        with self.assertRaisesRegex(GisMtError,'Отпечаток'):
+            self.simulate('OTHER')
+        self.assertNotIn('SignCades',[name for name,args in self.calls])
+        self.assertEqual(self.calls[-1][0],'Close')
+
+
+class LogSettingsTests(unittest.TestCase):
+    def test_log_rows(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from gismt_tk import load_log_rows, save_log_rows
+        with TemporaryDirectory() as folder, patch('gismt_tk.inn_path',return_value=Path(folder)/'inn.txt'):
+            self.assertEqual(load_log_rows(),7)
+            for value, expected in [(10,10),(-1,2),(100,24)]:
+                save_log_rows(value)
+                self.assertEqual(load_log_rows(),expected)
+            (Path(folder)/'log_rows.txt').write_bytes(b'bad')
+            self.assertEqual(load_log_rows(),7)
+            self.assertFalse((Path(folder)/'inn.txt').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
