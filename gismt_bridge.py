@@ -1,0 +1,458 @@
+"""UPDCHZ ↔ GIS MT True API (read-only), adapted from ScanFlashMark.
+
+Windows CryptoPro/CAdESCOM for JWT authentication, verified hierarchical
+SSCC → SSCC → KI expansion, each KI status & owner from its own True API reply.
+No documents, aggregation changes, PostgreSQL, or writes to GIS MT.
+Python 3.10+; dependencies: Windows PowerShell and CryptoPro CAdESCOM.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Any
+import re
+import threading
+import time
+
+import json
+import os
+import subprocess
+from http.client import HTTPSConnection
+from urllib.parse import urlsplit, urlencode
+
+PROD = "https://markirovka.crpt.ru"
+SANDBOX = "https://markirovka.sandbox.crptech.ru"
+GS = "\x1d"
+STATUS_RU = {
+    "INTRODUCED": "В обороте", "IN_CIRCULATION": "В обороте",
+    "EMITTED": "Эмитирован", "APPLIED": "Нанесён",
+    "DISAGGREGATION": "Расформирован", "RETIRED": "Выбыл из оборота",
+    "WRITTEN_OFF": "Списан", "WITHDRAWN": "Отозван",
+    "FORMED": "Сформирован", "RESERVED": "Зарезервирован",
+    "CANCELLED": "Аннулирован", "NOT_FOUND": "Не найден в ГИС МТ",
+}
+
+
+class GisMtError(RuntimeError):
+    pass
+
+
+def clean_code(code: str) -> str:
+    """Normalize standard GS1 prefixes; keep optional SSCC AI fields intact."""
+    if not isinstance(code, str):
+        raise ValueError("Код должен быть строкой (не числом Excel).")
+    if re.search(r"[А-Яа-яЁё]", code):
+        raise ValueError("SFM-SCAN-041: кириллица в коде; переключите раскладку на EN.")
+    value = code.strip().replace("<GS>", GS).replace("\\x1d", GS)
+    if value.startswith(("]d2", "]C1")):
+        value = value[3:]
+    if value.startswith("(00)"):
+        value = re.sub(r"\(([0-9]{2,4})\)", r"\1", value)
+    if value.startswith("(01)"):
+        value = value.replace("(01)", "01", 1).replace("(21)", "21", 1)
+    if re.fullmatch(r"[0-9]{18}", value):
+        value = "00" + value
+    if value.startswith("00"):
+        if len(value) < 20 or not re.fullmatch(r"[0-9]{18}", value[2:20]):
+            raise ValueError("У SSCC должно быть 18 цифр после AI 00.")
+        digits = value[2:20]
+        expected = (-sum(int(d) * (3 if i % 2 == 0 else 1)
+                         for i, d in enumerate(reversed(digits[:17])))) % 10
+        if int(digits[-1]) != expected:
+            raise ValueError("Неверная контрольная цифра SSCC по GS1 Mod10.")
+        return value  # DO NOT trim extended GS1-128 including AI 20/22.
+    if value.startswith("01"):
+        if len(value) < 19 or not re.fullmatch(r"[0-9]{14}", value[2:16]) or value[16:18] != "21":
+            raise ValueError("КИ должен начинаться с 01 + GTIN14 + 21 + серийный номер.")
+        serial = value[18:].split(GS)[0]
+        if not serial:
+            raise ValueError("КИ не содержит серийный номер.")
+        if len(serial) > 20:
+            # Same fallback used by ScanFlashMark for fixed 20-char serials.
+            # Requires verification for other types of serial in real data.
+            if GS not in value and len(value) > 38:
+                return value[:38]
+            raise ValueError("Серийный номер КИ длиннее 20 символов.")
+        return "01" + value[2:16] + "21" + serial
+    raise ValueError("Поддерживаются только КИ (01) и SSCC (00).")
+
+
+def _base_sscc(code: str) -> str | None:
+    return code[:20] if code.startswith("00") and len(code) >= 20 else None
+
+
+# The script is constant. Neither the challenge nor certificate data are
+# interpolated into PowerShell code or passed via command-line arguments.
+_CADES = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$request = [Console]::In.ReadToEnd()
+$request = $request | ConvertFrom-Json
+$store = New-Object -ComObject CAdESCOM.Store
+$store.Open(2, 'My', 2)
+try {
+    $available = @()
+    foreach ($cert in $store.Certificates) {
+        if (!$cert.HasPrivateKey()) { continue }
+        if ($cert.ValidFromDate -gt (Get-Date) -or $cert.ValidToDate -lt (Get-Date)) { continue }
+        if (!$request.thumb) {
+            $available += @{thumbprint=$cert.Thumbprint; subject=$cert.SubjectName}
+        } elseif ($cert.Thumbprint -eq $request.thumb) {
+            $signer = New-Object -ComObject CAdESCOM.CPSigner
+            $signer.Certificate = $cert
+            $signed = New-Object -ComObject CAdESCOM.CadesSignedData
+            $signed.ContentEncoding = 1
+            $signed.Content = $request.data
+            $signature = $signed.SignCades($signer, 1, $false, 0)
+            ConvertTo-Json -InputObject $signature -Compress
+            return
+        }
+    }
+    if ($request.thumb) { throw 'Certificate unavailable' }
+    ConvertTo-Json -InputObject $available -Compress
+} finally { $store.Close() }
+"""
+
+
+def _crypto(**request):
+    if os.name != 'nt':
+        raise GisMtError('Для УКЭП требуются Windows и КриптоПро CAdESCOM.')
+    exe = os.path.join(os.environ['SystemRoot'], 'System32', 'WindowsPowerShell',
+                       'v1.0', 'powershell.exe')
+    try:
+        process = subprocess.run([exe, '-NoProfile', '-NonInteractive', '-Command', _CADES],
+            input=json.dumps(request).encode('ascii'), capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW, timeout=120, check=True)
+        return json.loads(process.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise GisMtError('Проверьте КриптоПро, CAdESCOM, доступ к ключу и срок УКЭП.') from None
+
+
+def list_certificates():
+    return _crypto(thumb='', data='')
+
+
+def sign_auth_challenge(data_b64, thumbprint):
+    if not thumbprint or not isinstance(data_b64, str) or not data_b64:
+        raise GisMtError('Требуются сертификат и данные для подписи.')
+    signature = _crypto(thumb=thumbprint, data=data_b64)
+    if not isinstance(signature, str) or not signature.strip():
+        raise GisMtError('Нет подписи КриптоПро.')
+    return ''.join(signature.split())
+
+
+class _Response:
+    def __init__(self, status, body):
+        self.status_code, self.body = status, body
+
+    def raise_for_status(self):
+        if not 200 <= self.status_code < 300:
+            raise GisMtError(f'True API вернул HTTP {self.status_code}')
+
+    def json(self):
+        return json.loads(self.body)
+
+
+class _Transport:
+    # HTTPSConnection uses system trust and does not follow redirects.
+    def _send(self, url, timeout, body=None, headers=None):
+        target = urlsplit(url)
+        if 'https://' + target.netloc not in (PROD, SANDBOX) or target.scheme != 'https':
+            raise GisMtError('Недопустимый адрес True API.')
+        connection = HTTPSConnection(target.hostname, timeout=timeout)
+        try:
+            path = target.path + ('?' + target.query if target.query else '')
+            connection.request('GET' if body is None else 'POST', path, body,
+                               {'Content-Type': 'application/json', **(headers or {})})
+            response = connection.getresponse()
+            return _Response(response.status, response.read())
+        finally:
+            connection.close()
+
+    def get(self, url, timeout):
+        return self._send(url, timeout)
+
+    def post(self, url, timeout, params=None, headers=None, **kwargs):
+        if params:
+            url += '?' + urlencode(params)
+        return self._send(url, timeout, json.dumps(kwargs['json']).encode(), headers)
+
+
+class AuthSession:
+    """In-memory JWT cache. Does not log/store tokens, keys, or PINs."""
+    def __init__(self, inn: str, thumbprint: str, *, base_url: str = PROD,
+                 http: Any = None, signer: Callable[[str, str], str] = sign_auth_challenge):
+        if not re.fullmatch(r"(?:[0-9]{10}|[0-9]{12})", inn):
+            raise ValueError("ИНН должен состоять из 10 или 12 цифр.")
+        if base_url not in (PROD, SANDBOX):
+            raise ValueError("Разрешены только официальные адреса True API.")
+        self.inn, self.thumbprint = inn, thumbprint
+        self.base_url = base_url.rstrip("/")
+        self.http = http if http is not None else _Transport()
+        self.signer = signer
+        self._lock = threading.RLock()
+        self._token: str | None = None
+        self._expires_at = 0.0
+
+    def _login(self) -> str:
+        base = self.base_url + "/api/v3/true-api"
+        reply = self.http.get(base + "/auth/key", timeout=20)
+        reply.raise_for_status()
+        challenge = reply.json()
+        if not isinstance(challenge, dict) or not challenge.get("uuid") or not challenge.get("data"):
+            raise GisMtError("/auth/key не вернул uuid/data.")
+        signed = self.signer(challenge["data"], self.thumbprint)
+        reply = self.http.post(base + "/auth/simpleSignIn", json={
+            "uuid": challenge["uuid"], "data": signed,
+            "inn": self.inn, "unitedToken": False,
+        }, timeout=25)
+        reply.raise_for_status()
+        data = reply.json()
+        token = data.get("token") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token:
+            raise GisMtError("/auth/simpleSignIn не вернул JWT.")
+        self._token = token
+        # Same conservative in-memory TTL as ScanFlashMark: refresh 5 min early.
+        self._expires_at = time.monotonic() + 10 * 3600
+        return token
+
+    def token(self, *, force: bool = False) -> str:
+        with self._lock:
+            if force or not self._token or time.monotonic() >= self._expires_at - 300:
+                return self._login()
+            return self._token
+
+
+@dataclass(frozen=True)
+class CodeState:
+    code: str
+    status: str | None
+    status_ru: str
+    owner_inn: str | None
+    owner_name: str | None
+    parent: str | None
+    children: tuple[str, ...] | None  # None means API did NOT confirm composition
+    gtin: str | None
+    note: str = ""
+
+
+@dataclass
+class HierarchyResult:
+    root_sscc: str
+    marks: list[dict] = field(default_factory=list)
+    packages: list[dict] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+class TrueApiReader:
+    """Read-only True API. Status/owner ONLY from the code's own matched reply."""
+    def __init__(self, auth: AuthSession, *, pg: str = "radio", batch_size: int = 200):
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", pg):
+            raise ValueError("Недопустимый код товарной группы.")
+        if not 1 <= batch_size <= 1000:
+            raise ValueError("Лимит True API: до 1000 кодов за запрос.")
+        self.auth, self.pg, self.batch_size = auth, pg, batch_size
+        self._cache: dict[str, CodeState] = {}
+
+    @staticmethod
+    def _items(reply: Any) -> list[dict]:
+        if isinstance(reply, dict):
+            reply = reply.get("result")
+        if not isinstance(reply, list):
+            raise GisMtError("True API вернул неожиданный формат списка КИ.")
+        return reply
+
+    @staticmethod
+    def _identities(row: dict) -> list[str]:
+        info = row.get("cisInfo") if isinstance(row.get("cisInfo"), dict) else row
+        fields = [row.get("requestedCis"), info.get("requestedCis"), info.get("cis")]
+        ids = []
+        for item in fields:
+            if isinstance(item, str) and item:
+                try:
+                    ids.append(clean_code(item))
+                except ValueError:
+                    continue
+        return list(dict.fromkeys(ids))
+
+    @staticmethod
+    def _state(code: str, row: dict | None, *, reason: str = "") -> CodeState:
+        if row is None:
+            return CodeState(code, None, "Статус не подтверждён", None, None,
+                             None, None, None, reason or "Нет однозначного ответа от True API")
+        if row.get("error") or row.get("errorMessage") or row.get("errorCode"):
+            explicit_not_found = str(row.get("errorCode", "")).lower() == "cis_not_found"
+            return CodeState(code, "NOT_FOUND" if explicit_not_found else None,
+                             "Не найден в ГИС МТ" if explicit_not_found else "Статус не подтверждён",
+                             None, None, None, None, None,
+                             "Точный ответ cis_not_found" if explicit_not_found else "Ошибка ответа API")
+        info = row.get("cisInfo") if isinstance(row.get("cisInfo"), dict) else row
+        status = str(info.get("status") or "").strip().upper() or None
+        if status in {"UNKNOWN", "NULL", "NONE", "?", "N/A"}:
+            status = None
+        children = None
+        if "child" in info or "children" in info or "child" in row or "children" in row:
+            value = (info.get("child") if "child" in info else info.get("children")
+                     if "children" in info else row.get("child") if "child" in row else row.get("children"))
+            if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+                return CodeState(code, status, STATUS_RU.get(status, status or "Статус не подтверждён"),
+                                 info.get("ownerInn"), info.get("ownerName"),
+                                 info.get("parent"), None, info.get("gtin"),
+                                 "True API вернул недостоверный список вложений")
+            try:
+                children = tuple(clean_code(x) for x in value)
+            except ValueError:
+                children = None
+        parent = info.get("parent", row.get("parent"))
+        if isinstance(parent, str) and parent:
+            try:
+                parent = clean_code(parent)
+            except ValueError:
+                parent = None
+        return CodeState(code=code, status=status,
+                         status_ru=STATUS_RU.get(status, status or "Статус не подтверждён"),
+                         owner_inn=info.get("ownerInn") or None,
+                         owner_name=info.get("ownerName") or None,
+                         parent=parent, children=children,
+                         gtin=info.get("gtin") or None,
+                         note="" if status else "В ответе нет подтверждённого статуса")
+
+    def _request(self, batch: list[str]) -> list[dict]:
+        url = self.auth.base_url + "/api/v3/true-api/cises/info"
+        for try_num in (0, 1):
+            token = self.auth.token(force=bool(try_num))
+            reply = self.auth.http.post(url, params={"pg": self.pg},
+                                        json=batch,
+                                        headers={"Authorization": "Bearer " + token,
+                                                 "Accept": "application/json",
+                                                 "Content-Type": "application/json"},
+                                        timeout=40)
+            if reply.status_code == 401 and try_num == 0:
+                continue
+            reply.raise_for_status()
+            return self._items(reply.json())
+        raise GisMtError("True API: не удалось обновить авторизацию после HTTP 401.")
+
+    def read(self, codes: list[str]) -> dict[str, CodeState]:
+        normalized = list(dict.fromkeys(clean_code(code) for code in codes))
+        missing = [c for c in normalized if c not in self._cache]
+        for start in range(0, len(missing), self.batch_size):
+            batch = missing[start:start + self.batch_size]
+            rows = self._request(batch)
+            # Explicit identities must match the queried code; never match by GTIN alone.
+            matches: dict[str, list[dict]] = {c: [] for c in batch}
+            bases = {}
+            for c in batch:
+                if c.startswith("00"):
+                    bases.setdefault(_base_sscc(c), []).append(c)
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                ids = self._identities(row)
+                hits = []
+                for c in batch:
+                    if c in ids:
+                        # A different explicit identifier cannot be silently ignored.
+                        if all(x == c or (c.startswith("00") and
+                                          x == _base_sscc(c)) for x in ids):
+                            hits.append(c)
+                    elif (c.startswith("00") and len(c) > 20 and
+                          len(bases.get(_base_sscc(c), [])) == 1 and
+                          ids and all(x == _base_sscc(c) for x in ids)):
+                        # Unique base-only SSCC response to one extended barcode.
+                        hits.append(c)
+                if len(hits) == 1:
+                    matches[hits[0]].append(row)
+            for c in batch:
+                rows_c = matches[c]
+                self._cache[c] = (self._state(c, rows_c[0]) if len(rows_c) == 1 else
+                                  self._state(c, None, reason=(
+                                      "Неоднозначный ответ True API" if len(rows_c) > 1 else
+                                      "Ответ не сопоставлен с КИ/SSCC")))
+        return {code: self._cache[code] for code in normalized}
+
+    def expand_sscc(self, root: str, *, max_depth: int = 8,
+                    max_items: int = 20000) -> HierarchyResult:
+        """Breadth-first hierarchy. Queries every SSCC AND EVERY leaf KI directly."""
+        if max_depth < 1 or max_items < 1:
+            raise ValueError("Установите положительные ограничения обхода.")
+        root = clean_code(root)
+        if not root.startswith("00"):
+            raise ValueError("Для раскрытия требуется SSCC.")
+        result = HierarchyResult(root)
+        frontier = [(root, (root,))]
+        visited_packages: set[str] = set()
+        seen_children: dict[str, str] = {}
+        leaf_paths: dict[str, tuple[str, ...]] = {}
+        for depth in range(max_depth + 1):
+            if not frontier:
+                break
+            requested = [code for code, _ in frontier if code not in visited_packages]
+            pkg_infos = self.read(requested) if requested else {}
+            next_level = []
+            for package, path in frontier:
+                if package in visited_packages:
+                    continue
+                visited_packages.add(package)
+                state = pkg_infos[package]
+                result.packages.append({"sscc": package, "depth": depth,
+                                        "path": list(path), "status": state.status,
+                                        "status_ru": state.status_ru,
+                                        "owner_inn": state.owner_inn,
+                                        "owner_name": state.owner_name,
+                                        "children_count": len(state.children) if state.children is not None else None})
+                if state.children is None:
+                    result.warnings.append("Не подтверждён состав SSCC на уровне " + str(depth))
+                    continue
+                if state.status == "DISAGGREGATION":
+                    result.warnings.append("Агрегат расформирован: состав может быть историческим")
+                for child in state.children:
+                    if len(seen_children) >= max_items:
+                        raise GisMtError("Достигнут лимит элементов при раскрытии упаковки.")
+                    if child in path:
+                        result.warnings.append("Циклическая вложенность SSCC обнаружена")
+                        continue
+                    previous = seen_children.get(child)
+                    if previous is not None:
+                        if previous != package:
+                            result.warnings.append("Код встречается у нескольких родительских SSCC")
+                        else:
+                            result.warnings.append("Повтор одного кода внутри упаковки")
+                        continue
+                    seen_children[child] = package
+                    if child.startswith("00"):
+                        if depth == max_depth:
+                            result.warnings.append("Превышена глубина вложенности: не все КМ извлечены")
+                        else:
+                            next_level.append((child, path + (child,)))
+                    else:
+                        leaf_paths.setdefault(child, path)
+            frontier = next_level
+        if leaf_paths:
+            leaves = list(leaf_paths)
+            for start in range(0, len(leaves), self.batch_size):
+                codes = leaves[start:start + self.batch_size]
+                for code, state in self.read(codes).items():
+                    declared_parent = seen_children[code]
+                    if state.parent and state.parent != declared_parent:
+                        result.warnings.append("Parent из ответа КМ не совпал с составом упаковки")
+                    result.marks.append({"km": code, "gtin": state.gtin,
+                                         "status": state.status, "status_ru": state.status_ru,
+                                         "owner_inn": state.owner_inn,
+                                         "owner_name": state.owner_name,
+                                         "parent_sscc": declared_parent,
+                                         "path": list(leaf_paths[code]),
+                                         "verified": state.status not in (None, "NOT_FOUND"),
+                                         "owner_verified": bool(state.owner_inn),
+                                         "note": state.note})
+        for mark in result.marks:
+            owner = str(mark['owner_inn'] or '')
+            mark['owner_verified'] = bool(re.fullmatch(r'[0-9]{10}(?:[0-9]{2})?', owner))
+            mark['matches_inn'] = ('Да' if owner == self.auth.inn else 'Нет') if mark['owner_verified'] else 'Неизвестно'
+        for label, count in (
+            ('Статус не подтверждён', sum(not m['verified'] for m in result.marks)),
+            ('ИНН не подтверждён', sum(not m['owner_verified'] for m in result.marks)),
+            ('Другой владелец', sum(m['matches_inn'] == 'Нет' for m in result.marks)),
+        ):
+            if count:
+                result.warnings.append(f'{label}, КМ: {count}')
+        return result

@@ -619,13 +619,13 @@ def export(folder, output, warn=warn, selected=None, progress=None):
 
 
 def setup_windows(root):
-    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v1.1.exe."""
+    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v1.2.exe."""
     import base64
     import subprocess
 
     folder = Path(os.environ["LOCALAPPDATA"]) / "UPDCHZ"
     folder.mkdir(parents=True, exist_ok=True)
-    icon = folder / "UPDCHZ_v1.1.ico"
+    icon = folder / "UPDCHZ_v1.2.ico"
     data = base64.b64decode(ICON_DATA)
     if not icon.exists() or icon.read_bytes() != data:
         icon.write_bytes(data)
@@ -633,7 +633,7 @@ def setup_windows(root):
     root.iconbitmap(default=str(icon))
 
     script = APP_PATH
-    marker = folder / "shortcut_v1.1.txt"
+    marker = folder / "shortcut_v1.2.txt"
     if marker.is_file() and marker.read_text(encoding="utf-8") == str(script):
         return
     env = dict(os.environ, UPD_SCRIPT=str(script), UPD_ICON=str(icon),
@@ -642,17 +642,17 @@ def setup_windows(root):
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$link = Join-Path $desktop 'UPDCHZ 1.1.lnk'
+$link = Join-Path $desktop 'UPDCHZ 1.2.lnk'
 $shortcut = $shell.CreateShortcut($link)
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v1.1.ico*')) {
+if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v1.2.ico*')) {
     $index = 2
     do {
-        $link = Join-Path $desktop ("UPDCHZ 1.1 ({0}).lnk" -f $index)
+        $link = Join-Path $desktop ("UPDCHZ 1.2 ({0}).lnk" -f $index)
         $index++
     } while (Test-Path -LiteralPath $link)
     $shortcut = $shell.CreateShortcut($link)
 }
-$shortcut.Description = 'UPDCHZ 1.1'
+$shortcut.Description = 'UPDCHZ 1.2'
 $shortcut.TargetPath = $env:UPD_SCRIPT
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $env:UPD_DIR
@@ -676,7 +676,7 @@ def window():
 
     if os.name == "nt":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v1.1")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v1.2")
     root = tk.Tk()
     font = ("Times New Roman", 14)
     style = ttk.Style(root)
@@ -688,11 +688,11 @@ def window():
             setup_windows(root)
         except (OSError, KeyError, subprocess.SubprocessError, tk.TclError) as error:
             messagebox.showwarning("Оформление УПД",
-                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v1.1.exe.\n"
+                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v1.2.exe.\n"
                 + (str(error) if isinstance(error, (OSError, tk.TclError)) else type(error).__name__),
                 parent=root)
-    root.title("UPDCHZ 1.1 — выгрузка УПД в Excel")
-    root.minsize(540, 335)
+    root.title("UPDCHZ 1.2 — выгрузка УПД в Excel")
+    root.minsize(570, 405)
     panel = ttk.Frame(root, padding=20)
     panel.pack(fill="both", expand=True)
     ttk.Label(panel, text="КИЗ и транспортные упаковки",
@@ -785,6 +785,13 @@ def window():
     )
     for button in buttons:
         button.pack(side="left", padx=4, ipady=5)
+    def open_gismt():
+        from gismt_tk import open_gismt_window
+        open_gismt_window(root)
+
+    gis = ttk.Button(panel, text="ГИС МТ · раскрыть SSCC", command=open_gismt)
+    gis.pack(anchor="w", padx=4, ipady=5)
+    buttons += (gis,)
     info = ttk.Label(panel, textvariable=status, wraplength=540)
     info.pack(fill="x", pady=8)
     panel.bind("<Configure>", lambda event: info.configure(wraplength=max(200, event.width - 44)))
