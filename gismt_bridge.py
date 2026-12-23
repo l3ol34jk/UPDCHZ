@@ -179,10 +179,94 @@ def list_certificates():
     return _crypto(thumb='', data='')
 
 
+def _com_module():
+    import sys
+    from pathlib import Path
+    from importlib.machinery import ExtensionFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    # The standalone Windows distribution carries the two pywin32 DLLs.
+    base = Path(getattr(sys, '_MEIPASS', ''))
+    if getattr(sys, '_MEIPASS', None) and (base / 'pythoncom312.dll').is_file():
+        for name in ('pywintypes','pythoncom'):
+            if name not in sys.modules:
+                loader = ExtensionFileLoader(name, str(base / (name+'312.dll')))
+                module = module_from_spec(spec_from_loader(name,loader))
+                loader.exec_module(module)
+                sys.modules[name] = module
+    import pythoncom
+    return pythoncom
+
+
+def _direct_sign(data, thumb):
+    """Call CAdESCOM in the worker's own apartment, without PowerShell."""
+    import contextlib
+    stage = 'com'
+    initialized = opened = False
+    try:
+        com = _com_module()
+        com.CoInitialize()
+        initialized = True
+
+        def create(name):
+            return com.CoCreateInstance(com.CLSIDFromProgID('CAdESCOM.' + name),
+                                        None,com.CLSCTX_INPROC_SERVER,com.IID_IDispatch)
+
+        def invoke(obj, name, flags, result, *args):
+            return obj.Invoke(obj.GetIDsOfNames(0,name),0,flags,result,*args)
+
+        store = create('Store')
+        stage = 'store'
+        invoke(store,'Open',com.DISPATCH_METHOD,0,2,'My',2)
+        opened = True
+        stage = 'find'
+        certs = invoke(store,'Certificates',com.DISPATCH_PROPERTYGET,1)
+        found = invoke(certs,'Find',com.DISPATCH_METHOD,1,0,thumb,False)
+        if not invoke(found,'Count',com.DISPATCH_PROPERTYGET,1):
+            raise GisMtError(_STAGES['find'])
+        cert = invoke(found,'Item',com.DISPATCH_PROPERTYGET,1,1)
+        actual = invoke(cert,'Thumbprint',com.DISPATCH_PROPERTYGET,1)
+        if actual.replace(' ','').upper() != thumb.replace(' ','').upper():
+            raise GisMtError('Отпечаток выбранной УКЭП не совпал.')
+        stage = 'signer'
+        signer = create('CPSigner')
+        invoke(signer,'Certificate',com.DISPATCH_PROPERTYPUTREF,0,cert)
+        signed = create('CadesSignedData')
+        invoke(signed,'ContentEncoding',com.DISPATCH_PROPERTYPUT,0,1)
+        invoke(signed,'Content',com.DISPATCH_PROPERTYPUT,0,data)
+        stage = 'sign'
+        return invoke(signed,'SignCades',com.DISPATCH_METHOD,1,signer,1,False,0)
+    except GisMtError:
+        raise
+    except Exception as exc:
+        details = getattr(exc,'excepinfo',None)
+        hr = (details[5] if details else None) or getattr(exc,'hresult',None)
+        reason = f'0x{hr & 0xffffffff:08X}' if hr else type(exc).__name__
+        message = f'КриптоПро напрямую: {_STAGES[stage]} ({reason})'
+        if stage == 'sign':
+            raise GisMtError(message) from None
+        raise _SetupFailure(message) from None
+    finally:
+        if opened:
+            with contextlib.suppress(Exception):
+                invoke(store,'Close',com.DISPATCH_METHOD,0)
+        if initialized:
+            com.CoUninitialize()
+
+
+class _SetupFailure(Exception):
+    pass
+
+
 def sign_auth_challenge(data_b64, thumbprint):
     if not thumbprint or not isinstance(data_b64, str) or not data_b64:
         raise GisMtError('Требуются сертификат и данные для подписи.')
-    signature = _crypto(thumb=thumbprint, data=data_b64)
+    try:
+        signature = _direct_sign(data_b64, thumbprint)
+    except _SetupFailure as setup:
+        try:
+            signature = _crypto(thumb=thumbprint, data=data_b64)
+        except GisMtError as other:
+            raise GisMtError(f'{setup}. {other}') from None
     if not isinstance(signature, str) or not signature.strip():
         raise GisMtError('Нет подписи КриптоПро.')
     return ''.join(signature.split())

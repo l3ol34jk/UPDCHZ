@@ -1,3 +1,4 @@
 openpyxl==3.1.5
 pyinstaller==6.22.3
 xlrd==2.0.2
+pywin32==311; sys_platform == "win32"

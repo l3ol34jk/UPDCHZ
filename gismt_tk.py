@@ -59,7 +59,7 @@ def save_result_xlsx(report, path, environment='', inn=''):
     issues = book.create_sheet('Предупреждения')
     issues.append(['Результат', 'Комментарий'])
     issues.append(['Источник', 'ГИС МТ True API: только чтение /cises/info'])
-    issues.append(['Проверено', datetime.now().strftime('%Y-%m-%d %H:%M:%S')])
+    issues.append(['Проверено', getattr(report,'checked_at',None) or datetime.now().strftime('%Y-%m-%d %H:%M:%S')])
     issues.append(['Проверяемый код', ''])
     _text(issues.cell(issues.max_row, 2), report.root_sscc)
     issues.append(['КМ, извлечено', len(report.marks)])
@@ -134,22 +134,67 @@ def inn_path():
     return Path(os.getenv('LOCALAPPDATA') or Path.home()) / 'UPDCHZ' / 'inn.txt'
 
 
+def _valid_inn(value):
+    return value.isascii() and value.isdecimal() and len(value) in (10,12)
+
+
+def _settings_paths():
+    yield inn_path()
+    yield Path(os.getenv('USERPROFILE') or Path.home())/'.updchz'/'inn.txt'
+
+
 def load_inn():
-    try:
-        value = inn_path().read_text(encoding='ascii').strip()
-        return value if value.isdecimal() and len(value) in (10,12) else ''
-    except (OSError, UnicodeError):
-        return ''
+    for path in _settings_paths():
+        try:
+            value = path.read_text(encoding='utf-8-sig').strip()
+            if _valid_inn(value):
+                return value
+        except (OSError, UnicodeError):
+            continue
+    return ''
 
 
 def save_inn(value):
     value = value.strip()
-    path = inn_path()
-    if not value:
-        path.unlink(missing_ok=True)
-    elif value.isascii() and value.isdecimal() and len(value) in (10,12):
-        path.parent.mkdir(parents=True,exist_ok=True)
-        path.write_text(value,encoding='ascii')
+    if value and not _valid_inn(value):
+        return False
+    saved = False
+    for path in _settings_paths():
+        try:
+            if not value:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True,exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as tmp:
+                    tmp.write(value.encode('ascii'))
+                try:
+                    os.replace(tmp.name,path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+            saved = True
+            if value and load_inn() == value:
+                return True
+        except OSError:
+            continue
+    if not saved or load_inn()!=value:
+        raise OSError('Не удалось подтвердить запись ИНН.')
+    return True
+
+
+def result_summary(report, repeats=0, skipped=0):
+    from collections import Counter
+    def line(label, rows):
+        counts = Counter()
+        for row in rows:
+            status = row.get('status')
+            name = {'DISAGGREGATION':'Разагрегировано','DISAGGREGATED':'Разагрегировано',
+                    'RETIRED':'Выведено из оборота','INTRODUCED':'В обороте',
+                    'IN_CIRCULATION':'В обороте'}.get(status)
+            counts[name or (row.get('status_ru') if status else None) or 'Статус не подтверждён'] += 1
+        items = ' · '.join(f'{name}: {n}' for name,n in counts.items())
+        return f'{label}: {len(rows)}' + (' — '+items if items else '')
+    return '\n'.join([line('КИЗ',report.marks),line('Транспортные упаковки',report.packages),
+                     f'Повторов: {repeats} · пропущено: {skipped} · предупреждений: {len(report.warnings)}'])
 
 
 def build_gismt_panel(parent):
@@ -165,17 +210,20 @@ def build_gismt_panel(parent):
     full(ttk.Label(panel,text='Проверка КМ · рабочая ГИС МТ · только чтение',
                    font=('Times New Roman',14,'bold')),0)
     label('ИНН',1)
-    inn = ttk.Entry(panel)
+    tax_var = tk.StringVar(value=load_inn())
+    inn = ttk.Entry(panel,textvariable=tax_var)
     inn.grid(row=1,column=1,columnspan=2,sticky='ew')
     clipboard(inn)
-    inn.insert(0,load_inn())
+    saved_label = tk.StringVar(value='ИНН сохранён' if tax_var.get() else '')
+    inn.grid_configure(columnspan=1)
+    ttk.Label(panel,textvariable=saved_label).grid(row=1,column=2)
     label('УКЭП',2)
     combo = ttk.Combobox(panel,state='readonly',width=46)
     combo.grid(row=2,column=1,sticky='ew')
     full(ttk.Label(panel,text='КИЗ и КИТУ · один код на строку или ячейку Excel'),3)
     entry = ScrolledText(panel,height=4,width=78,wrap='none')
     full(entry,4)
-    paste = clipboard(entry)
+    clipboard(entry)
     tools = ttk.Frame(panel)
     full(tools,5)
     log = ScrolledText(panel,height=3,width=78,wrap='word',state='disabled')
@@ -186,6 +234,7 @@ def build_gismt_panel(parent):
     full(actions,8)
     certs, tasks = [], Queue()
     busy = False
+    cached = None
 
     def write(msg):
         log.configure(state='normal')
@@ -193,16 +242,24 @@ def build_gismt_panel(parent):
         log.see('end')
         log.configure(state='disabled')
 
-    def remember(event=None):
+    def remember(*args):
         try:
-            save_inn(inn.get())
+            value = tax_var.get().strip()
+            if args and not _valid_inn(value):
+                saved_label.set('')
+                return
+            ok = save_inn(value)
+            saved_label.set('ИНН сохранён' if ok and value else '')
         except OSError:
+            saved_label.set('Ошибка записи')
             write('Не удалось сохранить ИНН в профиле Windows.')
-    inn.bind('<FocusOut>', remember)
+    tax_var.trace_add('write',remember)
+    inn.bind('<FocusOut>',lambda event: remember())
 
     def refresh():
         if busy or find.instate(['disabled']):
             return
+        invalidate()
         find.configure(state='disabled')
         certs.clear()
         combo.set('')
@@ -255,8 +312,78 @@ def build_gismt_panel(parent):
             except Exception as exc:
                 messagebox.showerror('Чтение файла',str(exc),parent=win)
 
-    def start():
+    def invalidate(*args):
+        nonlocal cached
+        if cached is not None:
+            cached = None
+            export_button.configure(state='disabled')
+            status.set('Данные изменились. Проверьте коды заново.')
+
+    def changed(event):
+        if entry.edit_modified():
+            entry.edit_modified(False)
+            invalidate()
+
+    def set_busy(active):
         nonlocal busy
+        busy = active
+        state = 'disabled' if active else 'normal'
+        for widget in (run,find,inn,entry,*tools.winfo_children()):
+            widget.configure(state=state)
+        combo.configure(state='disabled' if active else 'readonly')
+        export_button.configure(state='normal' if cached is not None and not active else 'disabled')
+
+    def check_worker(auth,codes,errors):
+        report = check_batch(TrueApiReader(auth),codes,lambda msg: tasks.put(('progress',msg)))
+        report.warnings.extend(errors)
+        report.checked_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        return report
+
+    def execute(operation, success, failure):
+        set_busy(True)
+        def worker():
+            try:
+                tasks.put(('done',operation()))
+            except Exception as exc:
+                tasks.put(('error',str(exc)))
+        threading.Thread(target=worker,daemon=True).start()
+        def poll():
+            try:
+                while True:
+                    kind, value = tasks.get_nowait()
+                    if kind=='progress':
+                        status.set(value)
+                        continue
+                    if kind=='error':
+                        status.set(failure)
+                        write(value)
+                    else:
+                        success(value)
+                    set_busy(False)
+                    return
+            except Empty:
+                win.after(120,poll)
+        poll()
+
+    def export_checked():
+        if busy or cached is None:
+            return
+        report, tax = cached
+        target = filedialog.asksaveasfilename(parent=win,defaultextension='.xlsx',
+            filetypes=[('Excel','*.xlsx')],initialfile=report_name())
+        if not target:
+            return
+        def save():
+            with tempfile.TemporaryDirectory(dir=Path(target).parent) as tmp:
+                output = Path(tmp)/'result.xlsx'
+                save_result_xlsx(report,output,'Промышленный',tax)
+                os.replace(output,target)
+            return target
+        status.set('Сохраняю проверенные данные…')
+        execute(save,lambda path: status.set(f'Отчёт сохранён: {path}'),
+                'Не удалось сохранить Excel. Выберите другой файл и повторите сохранение.')
+
+    def start():
         if busy:
             return
         try:
@@ -274,49 +401,16 @@ def build_gismt_panel(parent):
         if errors and not messagebox.askyesno('Проверка КМ',
                 '\n'.join(errors[:3])+f'\nПропустить {len(errors)} и проверить {len(codes)}?',parent=win):
             return
-        target = filedialog.asksaveasfilename(parent=win,defaultextension='.xlsx',
-            filetypes=[('Excel','*.xlsx')],initialfile=report_name())
-        if not target:
-            return
-        busy = True
-        run.configure(state='disabled')
-        status.set(f'Вход в ГИС МТ. Кодов: {len(codes)}, исключено повторов: {repeats}')
-        def worker():
-            try:
-                report = check_batch(TrueApiReader(auth),codes,lambda msg: tasks.put(('progress',msg)))
-                report.warnings.extend(errors)
-                tasks.put(('progress','Сохраняю Excel…'))
-                with tempfile.TemporaryDirectory(dir=Path(target).parent) as tmp:
-                    output = Path(tmp)/'result.xlsx'
-                    save_result_xlsx(report,output,'Промышленный',tax)
-                    os.replace(output,target)
-                tasks.put(('done',report))
-            except Exception as exc:
-                tasks.put(('error',str(exc)))
-        threading.Thread(target=worker,daemon=True).start()
-        def poll():
-            nonlocal busy
-            try:
-                while True:
-                    kind, value = tasks.get_nowait()
-                    if kind=='progress':
-                        status.set(value)
-                        continue
-                    busy = False
-                    run.configure(state='normal')
-                    if kind=='error':
-                        status.set('Проверка прервана. Отчёт не сохранён.')
-                        write(value)
-                    else:
-                        status.set(f'КИЗ: {len(value.marks)} · КИТУ: {len(value.packages)} · предупреждений: {len(value.warnings)}')
-                        if len(codes)==1:
-                            item = (value.packages or value.marks)[0]
-                            write(f"{item['status_ru']} · ИНН владельца: {item['owner_inn'] or 'не подтверждён'}")
-                        write(target)
-                    return
-            except Empty:
-                win.after(120,poll)
-        poll()
+        invalidate()
+        entry.edit_modified(False)
+        status.set(f'Вход в ГИС МТ. Уникальных кодов: {len(codes)}')
+        def completed(report):
+            nonlocal cached
+            cached = (report,tax)
+            write(result_summary(report,repeats,len(errors)))
+            status.set('Проверка завершена. Можно сформировать отчёт в Excel.')
+        execute(lambda: check_worker(auth,codes,errors),completed,
+                'Проверка прервана. Подробности в журнале.')
 
     def load_upd(path):
         if busy:
@@ -329,10 +423,15 @@ def build_gismt_panel(parent):
 
     find = ttk.Button(panel,text='Найти УКЭП',command=refresh)
     find.grid(row=2,column=2,padx=4)
-    for name,cmd in [('Добавить Excel / TXT',add_files),('Вставить коды',paste),
+    for name,cmd in [('Добавить Excel / TXT',add_files),
                      ('Очистить',lambda:entry.delete('1.0','end'))]:
         ttk.Button(tools,text=name,command=cmd).pack(side='left',padx=3)
-    run = ttk.Button(actions,text='Проверить КМ → Excel',command=start)
+    run = ttk.Button(actions,text='Проверить коды',command=start)
     run.pack(side='left',padx=3,ipady=4)
+    export_button = ttk.Button(actions,text='Сформировать отчёт в Excel',state='disabled',command=export_checked)
+    export_button.pack(side='left',padx=3,ipady=4)
+    tax_var.trace_add('write',invalidate)
+    combo.bind('<<ComboboxSelected>>',invalidate)
+    entry.bind('<<Modified>>',changed)
     win.after(150,refresh)
     return load_upd, remember, lambda: busy
