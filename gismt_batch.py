@@ -5,7 +5,7 @@ from openpyxl import load_workbook
 from gismt_bridge import HierarchyResult, clean_code
 
 
-def cells(path):
+def cells(path, upd_only=False):
     path = Path(path)
     ext = path.suffix.lower()
     if ext == '.txt':
@@ -30,8 +30,15 @@ def cells(path):
         book = load_workbook(path, read_only=True, data_only=True)
         try:
             for sheet in book:
-                for row in sheet.values:
-                    yield from row
+                rows = iter(sheet.values)
+                first = next(rows, ())
+                is_upd = first[:2] == ('ИдентТрансУпак','КИЗ')
+                if upd_only and not is_upd:
+                    continue
+                if not is_upd:
+                    yield from first
+                for row in rows:
+                    yield from (row[:2] if is_upd else row)
         finally:
             book.close()
     else:
@@ -72,11 +79,15 @@ def check_batch(reader, codes, progress=lambda message: None):
             progress('Проверка вложений ' + code)
             part = reader.expand_sscc(code)
             for item in part.packages:
-                packages.setdefault(item['sscc'], item)
+                old = packages.get(item['sscc'])
+                if not old or len(item['path']) > len(old['path']):
+                    packages[item['sscc']] = item
             for mark in part.marks:
                 if mark['km'] in marks and marks[mark['km']]['parent_sscc'] != mark['parent_sscc']:
                     result.warnings.append('Разные упаковки для ' + mark['km'])
-                marks.setdefault(mark['km'], mark)
+                old = marks.get(mark['km'])
+                if not old or len(mark['path']) > len(old['path']):
+                    marks[mark['km']] = mark
             result.warnings.extend(f'{code}: {warning}' for warning in part.warnings)
     for code in codes:
         if code.startswith('01') and code not in marks:

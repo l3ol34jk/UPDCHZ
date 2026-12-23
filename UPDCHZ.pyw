@@ -563,7 +563,7 @@ def write_report(db, reports, numbers, titles, totals, removed, warning_count, p
         sheet.close()
 
 
-def export(folder, output, warn=warn, selected=None, progress=None):
+def export(folder, output, warn=warn, selected=None, progress=None, on_saved=None):
     messages = []
     def report_error(label, error):
         messages.append(label)
@@ -607,6 +607,8 @@ def export(folder, output, warn=warn, selected=None, progress=None):
             output = save_numbered(temporary, output.parent)
     finally:
         temporary.unlink(missing_ok=True)
+    if on_saved:
+        on_saved(output)
     summary = (f"{notice}УПД с кодами: {documents_count}. Строк: {count}. "
                f"КИТУ: {packages}. КИЗ: {units}.\n"
                f"Исключено повторов внутри ZIP: {removed}. ")
@@ -619,13 +621,13 @@ def export(folder, output, warn=warn, selected=None, progress=None):
 
 
 def setup_windows(root):
-    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v1.4.exe."""
+    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v1.5.exe."""
     import base64
     import subprocess
 
     folder = Path(os.environ["LOCALAPPDATA"]) / "UPDCHZ"
     folder.mkdir(parents=True, exist_ok=True)
-    icon = folder / "UPDCHZ_v1.4.ico"
+    icon = folder / "UPDCHZ_v1.5.ico"
     data = base64.b64decode(ICON_DATA)
     if not icon.exists() or icon.read_bytes() != data:
         icon.write_bytes(data)
@@ -633,7 +635,7 @@ def setup_windows(root):
     root.iconbitmap(default=str(icon))
 
     script = APP_PATH
-    marker = folder / "shortcut_v1.4.txt"
+    marker = folder / "shortcut_v1.5.txt"
     if marker.is_file() and marker.read_text(encoding="utf-8") == str(script):
         return
     env = dict(os.environ, UPD_SCRIPT=str(script), UPD_ICON=str(icon),
@@ -642,17 +644,17 @@ def setup_windows(root):
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$link = Join-Path $desktop 'UPDCHZ 1.4.lnk'
+$link = Join-Path $desktop 'UPDCHZ 1.5.lnk'
 $shortcut = $shell.CreateShortcut($link)
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v1.4.ico*')) {
+if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v1.5.ico*')) {
     $index = 2
     do {
-        $link = Join-Path $desktop ("UPDCHZ 1.4 ({0}).lnk" -f $index)
+        $link = Join-Path $desktop ("UPDCHZ 1.5 ({0}).lnk" -f $index)
         $index++
     } while (Test-Path -LiteralPath $link)
     $shortcut = $shell.CreateShortcut($link)
 }
-$shortcut.Description = 'UPDCHZ 1.4'
+$shortcut.Description = 'UPDCHZ 1.5'
 $shortcut.TargetPath = $env:UPD_SCRIPT
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $env:UPD_DIR
@@ -676,7 +678,7 @@ def window():
 
     if os.name == "nt":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v1.4")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v1.5")
     root = tk.Tk()
     font = ("Times New Roman", 14)
     style = ttk.Style(root)
@@ -688,10 +690,10 @@ def window():
             setup_windows(root)
         except (OSError, KeyError, subprocess.SubprocessError, tk.TclError) as error:
             messagebox.showwarning("Оформление УПД",
-                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v1.4.exe.\n"
+                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v1.5.exe.\n"
                 + (str(error) if isinstance(error, (OSError, tk.TclError)) else type(error).__name__),
                 parent=root)
-    root.title("UPDCHZ 1.4 — выгрузка УПД в Excel")
+    root.title("UPDCHZ 1.5 — выгрузка УПД в Excel")
     root.minsize(570, 290)
     panel = ttk.Frame(root, padding=20)
     panel.pack(fill="both", expand=True)
@@ -752,9 +754,11 @@ def window():
         # Только основной поток обновляет элементы Tk.
         from queue import SimpleQueue
         messages = SimpleQueue()
+        saved = []
+        check_last.pack_forget()
         job = pool.submit(export, folder, output,
                           lambda source, error: warnings.append(f"{source}: {error}"),
-                          selected=selected, progress=messages.put)
+                          selected=selected, progress=messages.put, on_saved=saved.append)
 
         def check():
             while not messages.empty():
@@ -767,6 +771,9 @@ def window():
             root.protocol("WM_DELETE_WINDOW", root.destroy)
             try:
                 status.set(job.result())
+                if saved:
+                    check_last.configure(command=lambda: open_gismt(saved[0]))
+                    check_last.pack(side="left", padx=4, ipady=5)
             except PermissionError as error:
                 status.set(f"Не удалось сохранить отчёт. Проверьте права на запись в папку {folder}. {error}")
             except Exception as error:
@@ -785,12 +792,15 @@ def window():
     )
     for button in buttons:
         button.pack(side="left", padx=4, ipady=5)
-    def open_gismt():
+    def open_gismt(path=None):
         from gismt_tk import open_gismt_window
-        open_gismt_window(root)
+        open_gismt_window(root, path)
 
-    gis = ttk.Button(panel, text="ГИС МТ · Проверка КМ", command=open_gismt)
-    gis.pack(anchor="w", padx=4, ipady=5)
+    checks = ttk.Frame(panel)
+    checks.pack(anchor="w")
+    check_last = ttk.Button(checks, text="Проверить коды из УПД")
+    gis = ttk.Button(checks, text="ГИС МТ · Проверка КМ", command=open_gismt)
+    gis.pack(side="left", padx=4, ipady=5)
     buttons += (gis,)
     info = ttk.Label(panel, textvariable=status, wraplength=540)
     info.pack(fill="x", pady=8)

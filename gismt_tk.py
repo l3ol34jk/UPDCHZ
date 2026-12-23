@@ -82,6 +82,8 @@ def save_result_xlsx(report, path, environment='', inn=''):
                             ('E', 23),('F', 46),('G', 43),('H', 72),
                             ('I', 20),('J', 24),('K', 46),('L', 24)]:
             ws.column_dimensions[name].width = width
+    from gismt_outline import add_outline
+    add_outline(book, report, _text, inn)
     book.save(path)
 
 
@@ -128,9 +130,9 @@ def clipboard(widget):
     return paste
 
 
-def open_gismt_window(parent):
+def open_gismt_window(parent, upd_path=None):
     win = tk.Toplevel(parent)
-    win.title('UPDCHZ 1.4 · Проверка КМ')
+    win.title('UPDCHZ 1.5 · Проверка КМ')
     win.transient(parent)
     panel = ttk.Frame(win,padding=14)
     panel.pack(fill='both',expand=True)
@@ -186,12 +188,12 @@ def open_gismt_window(parent):
             write(exc)
             status.set('Не удалось получить список УКЭП.')
 
-    def add_files():
-        paths = filedialog.askopenfilenames(parent=win,title='Добавить коды',
+    def add_files(paths=None):
+        paths = paths or filedialog.askopenfilenames(parent=win,title='Добавить коды',
             filetypes=[('Excel и текст','*.xlsx *.xlsm *.xls *.txt'),('Excel','*.xlsx *.xlsm *.xls'),('Блокнот','*.txt')])
         for path in paths:
             try:
-                codes, errors, repeats = parse(cells(path))
+                codes, errors, repeats = parse(cells(path, upd_only=bool(upd_path and str(path)==str(upd_path))))
                 if codes:
                     entry.insert('end', ('\n' if entry.get('1.0','end-1c').strip() else '')+'\n'.join(codes))
                 write(f'{Path(path).name}: добавлено {len(codes)}, повторов {repeats}, пропущено {len(errors)}')
@@ -277,4 +279,6 @@ def open_gismt_window(parent):
     run.pack(side='left',padx=3,ipady=4)
     ttk.Button(actions,text='Закрыть',command=close).pack(side='right')
     refresh()
+    if upd_path:
+        add_files([upd_path])
     return win
