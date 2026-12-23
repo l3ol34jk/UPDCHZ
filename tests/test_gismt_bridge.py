@@ -231,5 +231,26 @@ class IntegrationTests(unittest.TestCase):
             conn.return_value.close.assert_called_once()
 
 
+class CheckTests(unittest.TestCase):
+    def test_single(self):
+        reader, http = make_reader({KI1:item(KI1,parent=BOX)})
+        result = reader.check_code(KI1)
+        self.assertEqual(http.read_payload, [KI1])
+        self.assertEqual(result.marks[0]['parent_sscc'], BOX)
+        self.assertEqual(result.marks[0]['status'], 'INTRODUCED')
+        self.assertEqual(result.packages, [])
+
+    def test_box(self):
+        reader,_ = make_reader({BOX:item(BOX, status='EMITTED', child=[KI1], has_children=True),
+                                KI1:item(KI1)})
+        result = reader.check_code(BOX)
+        self.assertEqual(result.packages[0]['status'], 'EMITTED')
+        self.assertEqual(result.marks[0]['status'], 'INTRODUCED')
+
+    def test_missing(self):
+        reader,_ = make_reader({})
+        self.assertFalse(reader.check_code(KI2).marks[0]['verified'])
+
+
 if __name__ == '__main__':
     unittest.main()
