@@ -29,59 +29,8 @@ def _text(cell, value):
 
 def save_result_xlsx(report, path, environment='', inn=''):
     book = Workbook()
-    sheet = book.active
-    sheet.title = 'КМ и владельцы'
-    sheet.append(['КМ', 'GTIN', 'Статус ГИС МТ', 'Статус (код)',
-                  'ИНН владельца', 'Владелец', 'КИТУ короба',
-                  'Путь от контейнера', 'Статус подтверждён',
-                  'Владелец подтверждён', 'Примечание', 'Совпадает с ИНН'])
-    for mark in report.marks:
-        row = [mark['km'], mark['gtin'], mark['status_ru'], mark['status'],
-               mark['owner_inn'], mark['owner_name'], mark['parent_sscc'],
-               ' → '.join(mark['path']),
-               'Да' if mark['verified'] else 'Нет',
-               'Да' if mark['owner_verified'] else 'Нет', mark['note'], mark['matches_inn']]
-        sheet.append([''] * len(row))
-        idx = sheet._current_row
-        for col, value in enumerate(row, start=1):
-            _text(sheet.cell(idx, col), value)
-    pack = book.create_sheet('Транспортные упаковки')
-    pack.append(["КИТУ", 'Уровень', 'Статус', 'ИНН владельца',
-                 'Владелец', 'Вложений по ответу', 'Путь'])
-    for item in report.packages:
-        row = [item['sscc'], item['depth'], item['status_ru'],
-               item['owner_inn'], item['owner_name'], item['children_count'],
-               ' → '.join(item['path'])]
-        pack.append([''] * len(row))
-        idx = pack._current_row
-        for col, value in enumerate(row, 1):
-            _text(pack.cell(idx, col), value)
-    issues = book.create_sheet('Предупреждения')
-    issues.append(['Результат', 'Комментарий'])
-    issues.append(['Источник', 'ГИС МТ True API: только чтение /cises/info'])
-    issues.append(['Проверено', getattr(report,'checked_at',None) or datetime.now().strftime('%Y-%m-%d %H:%M:%S')])
-    issues.append(['Проверяемый код', ''])
-    _text(issues.cell(issues.max_row, 2), report.root_sscc)
-    issues.append(['КМ, извлечено', len(report.marks)])
-    issues.append(['Контур', environment])
-    issues.append(['ИНН для сравнения', inn])
-    for warning in report.warnings:
-        issues.append(["Требует внимания", ""])
-        _text(issues.cell(issues._current_row, 2), warning)
-    if not report.warnings:
-        issues.append(['Предупреждения', 'Не обнаружены локальным алгоритмом'])
-    for ws in book.worksheets:
-        ws.freeze_panes = 'A2'
-        ws.auto_filter.ref = ws.dimensions
-        ws.row_dimensions[1].height = 30
-        for cell in ws[1]:
-            cell.fill = PatternFill('solid', fgColor='1A3256')
-            cell.font = Font(color='FFFFFF', bold=True)
-            cell.alignment = Alignment(wrap_text=True)
-        for name, width in [('A', 42),('B', 24),('C', 30),('D', 24),
-                            ('E', 23),('F', 46),('G', 43),('H', 72),
-                            ('I', 20),('J', 24),('K', 46),('L', 24)]:
-            ws.column_dimensions[name].width = width
+    book.remove(book.active)
+    book.properties.subject = getattr(report,'checked_at',None) or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     from gismt_outline import add_outline
     add_outline(book, report, _text, inn)
     book.save(path)
@@ -181,20 +130,28 @@ def save_inn(value):
     return True
 
 
-def result_summary(report, repeats=0, skipped=0):
+def summary_parts(report, repeats=0, skipped=0):
     from collections import Counter
-    def line(label, rows):
+    from gismt_outline import tone
+    for label, rows in [('КИЗ',report.marks), ('Транспортные упаковки',report.packages)]:
+        yield f'{label}: {len(rows)}', ''
         counts = Counter()
         for row in rows:
             status = row.get('status')
             name = {'DISAGGREGATION':'Разагрегировано','DISAGGREGATED':'Разагрегировано',
                     'RETIRED':'Выведено из оборота','INTRODUCED':'В обороте',
                     'IN_CIRCULATION':'В обороте'}.get(status)
-            counts[name or (row.get('status_ru') if status else None) or 'Статус не подтверждён'] += 1
-        items = ' · '.join(f'{name}: {n}' for name,n in counts.items())
-        return f'{label}: {len(rows)}' + (' — '+items if items else '')
-    return '\n'.join([line('КИЗ',report.marks),line('Транспортные упаковки',report.packages),
-                     f'Повторов: {repeats} · пропущено: {skipped} · предупреждений: {len(report.warnings)}'])
+            name = name or (row.get('status_ru') if status else None) or 'Статус не подтверждён'
+            counts[name, tone(status)] += 1
+        for (name, color), count in counts.items():
+            yield f'  ● {name}: {count}', color
+        yield '\n', ''
+    for label, count in [('Повторов',repeats), ('Пропущено',skipped), ('Предупреждений',len(report.warnings))]:
+        yield f'● {label}: {count}  ', 'warn' if count else 'ok'
+
+
+def result_summary(report, repeats=0, skipped=0):
+    return ''.join(t for t, tag in summary_parts(report,repeats,skipped))
 
 
 def log_rows(rows=7):
@@ -231,40 +188,106 @@ def build_gismt_panel(parent):
         ttk.Label(panel,text=text).grid(row=row,column=0,sticky='w',pady=4,padx=5)
     def full(widget,row):
         widget.grid(row=row,column=0,columnspan=3,sticky='nsew',pady=4)
-    full(ttk.Label(panel,text='Проверка КМ · рабочая ГИС МТ · только чтение',
-                   font=('Times New Roman',14,'bold')),0)
-    label('ИНН',1)
+    full(ttk.Label(panel,text='Проверка КМ',style='Title.TLabel'),0)
+    fields = ttk.Frame(panel)
+    full(fields,1)
+    fields.columnconfigure(3,weight=1)
     tax_var = tk.StringVar(value=load_inn())
-    inn = ttk.Entry(panel,textvariable=tax_var)
-    inn.grid(row=1,column=1,columnspan=2,sticky='ew')
-    clipboard(inn)
     saved_label = tk.StringVar(value='ИНН сохранён' if tax_var.get() else '')
-    inn.grid_configure(columnspan=1)
-    ttk.Label(panel,textvariable=saved_label).grid(row=1,column=2)
-    label('УКЭП',2)
-    combo = ttk.Combobox(panel,state='readonly',width=46)
-    combo.grid(row=2,column=1,sticky='ew')
-    full(ttk.Label(panel,text='КИЗ и КИТУ · один код на строку или ячейку Excel'),3)
+    ttk.Label(fields,text='ИНН').grid(row=0,column=0,padx=4)
+    inn = ttk.Entry(fields,textvariable=tax_var,width=15)
+    inn.grid(row=0,column=1)
+    clipboard(inn)
+    ttk.Label(fields,text='УКЭП').grid(row=0,column=2,padx=6)
+    combo = ttk.Combobox(fields,state='readonly',width=22)
+    combo.grid(row=0,column=3,sticky='ew')
     from tkinter.font import Font
     panes = tk.PanedWindow(panel, orient='vertical', sashwidth=9, sashrelief='raised',
-                           showhandle=True, opaqueresize=True, borderwidth=0)
+                           showhandle=True, opaqueresize=True, borderwidth=0,background='#E5EEE9')
     full(panes,4)
     upper = ttk.Frame(panes)
     tools = ttk.Frame(upper)
     tools.pack(side='bottom',fill='x',pady=4)
-    entry = ScrolledText(upper,height=4,width=78,wrap='none')
+    numbers = tk.Canvas(upper,width=43,bg='#F0F5F2',highlightthickness=0)
+    numbers.pack(side='left',fill='y')
+    entry = ScrolledText(upper,height=4,width=45,wrap='none',font=('Consolas',11),padx=6,undo=True)
+    def draw_numbers(*args):
+        if args:
+            entry.vbar.set(*args)
+        numbers.delete('all')
+        index = entry.index('@0,0')
+        while True:
+            pos = entry.dlineinfo(index)
+            if not pos:
+                break
+            numbers.create_text(38,pos[1]+pos[3]/2,anchor='e',text=index.split('.')[0],
+                                fill='#456653',font=('Consolas',10))
+            index = entry.index(index+' +1line')
+            if entry.compare(index,'>=','end'):
+                break
+    entry.configure(yscrollcommand=draw_numbers)
+    entry.bind('<Configure>',lambda e: entry.after_idle(draw_numbers))
     entry.pack(fill='both',expand=True)
     clipboard(entry)
     lower = ttk.Frame(panes)
     rows = load_log_rows()
     log = ScrolledText(lower,height=rows,width=78,wrap='word',state='disabled')
-    log.pack(fill='both',expand=True)
+    chart = tk.Canvas(lower,height=150,background='white',highlightthickness=1,
+                      highlightbackground='#BBCBC0')
+    chart.pack(fill='both',expand=True)
+    totals = [0]*5
+    def paint(event=None):
+        w,h = chart.winfo_width(),chart.winfo_height()
+        chart.delete('all')
+        if w<100 or h<50:
+            return
+        marks,packs,good,warn,bad = totals
+        colors = ['#119E52','#F6B912','#E6433F']
+        chart.create_text(15,16,text=f'КИЗ   {marks}       КИТУ   {packs}',anchor='w',
+                          font=('Segoe UI',13,'bold'),fill='#13291E')
+        chart.create_text(w-16,16,text='Статусы КИЗ',anchor='e',fill='#506258')
+        chart.create_rectangle(16,33,w-16,43,fill='#E7EEE9',outline='')
+        x = 16
+        for i,(name,count,color) in enumerate(zip(('В обороте','Прочие / не подтверждены','Выбыли / ошибки'),(good,warn,bad),colors)):
+            right = x+(w-32)*count/max(1,marks)
+            if count:
+                chart.create_rectangle(x,33,right,43,fill=color,outline='')
+            x=right
+            y=46+(h-46)*(i+.5)/3
+            chart.create_rectangle(16,y-5,26,y+5,fill=color,outline='')
+            chart.create_text(37,y,text=name,anchor='w',font=('Segoe UI',10))
+            chart.create_text(w-16,y,text=str(count),anchor='e',font=('Segoe UI',11,'bold'))
+            if count:
+                chart.create_rectangle(w*.51,y-3,w*.51+max(2,(w*.49-90)*count/max(1,marks)),y+3,fill=color,outline='')
+    chart.bind('<Configure>',paint)
+    def toggle_log():
+        if chart.winfo_manager():
+            chart.pack_forget()
+            log.pack(fill='both',expand=True)
+            toggle.configure(text='Статистика')
+        else:
+            log.pack_forget()
+            chart.pack(fill='both',expand=True)
+            toggle.configure(text='Журнал')
+    toggle=ttk.Button(tools,text='Журнал',command=toggle_log)
+    toggle.pack(side='right')
+    hint=ttk.Label(tools,textvariable=saved_label,foreground='#326A49')
+    hint.pack(side='right',padx=6)
+    bar=ttk.Progressbar(panel,maximum=100)
+    bar.grid(row=5,column=0,columnspan=3,sticky='ew')
+    session = None
+    def drop_session(*args):
+        nonlocal session
+        session = None
+    tax_var.trace_add('write',drop_session)
+    combo.bind('<<ComboboxSelected>>',drop_session)
+
     line = Font(root=win,font=log.cget('font')).metrics('linespace')
     margin = max(0,log.winfo_reqheight()-rows*line)
-    panes.add(upper,minsize=60,stretch='always')
-    panes.add(lower,minsize=2*line+margin,stretch='never')
+    panes.add(upper,minsize=82,stretch='always')
+    panes.add(lower,minsize=115,height=min(330,max(125,rows*line+margin)),stretch='never')
     status = tk.StringVar()
-    full(ttk.Label(panel,textvariable=status,wraplength=790),7)
+    full(ttk.Label(panel,textvariable=status,wraplength=600),7)
 
     def resized(event):
         count = round((lower.winfo_height()-margin)/line)
@@ -280,9 +303,21 @@ def build_gismt_panel(parent):
     busy = False
     cached = None
 
-    def write(msg):
+    for tag, color in [('ok','#10743C'),('warn','#986000'),('bad','#B42318')]:
+        log.tag_configure(tag,foreground=color)
+    log.tag_configure('warn',background='#FFF3BE')
+
+    def write(msg, tag='bad'):
+
+        if not isinstance(msg,list) and tag in ('bad','warn') and not cached and chart.winfo_manager():
+            toggle_log()
         log.configure(state='normal')
-        log.insert('end',str(msg)+'\n')
+        if isinstance(msg,list):
+            for part, style in msg:
+                log.insert('end',part,(style,) if style else ())
+        else:
+            log.insert('end','● '+str(msg),(tag,))
+        log.insert('end','\n',())
         log.see('end')
         log.configure(state='disabled')
 
@@ -305,6 +340,7 @@ def build_gismt_panel(parent):
             return
         invalidate()
         find.configure(state='disabled')
+        drop_session()
         certs.clear()
         combo.set('')
         combo['values'] = ()
@@ -349,7 +385,7 @@ def build_gismt_panel(parent):
                     if upd_only:
                         entry.delete('1.0','end')
                     entry.insert('end', ('\n' if entry.get('1.0','end-1c').strip() else '')+'\n'.join(codes))
-                write(f'{Path(path).name}: добавлено {len(codes)}, повторов {repeats}, пропущено {len(errors)}')
+                write(f'{Path(path).name}: добавлено {len(codes)}, повторов {repeats}, пропущено {len(errors)}', 'warn' if errors or repeats else 'ok')
                 if errors:
                     messagebox.showwarning('Пропущенные значения',
                         f'Пропущено: {len(errors)}. Первые примеры:\n'+'\n'.join(errors[:5]),parent=win)
@@ -360,6 +396,9 @@ def build_gismt_panel(parent):
         nonlocal cached
         if cached is not None:
             cached = None
+            totals[:] = [0]*5
+            paint()
+            bar.configure(value=0)
             export_button.configure(state='disabled')
             status.set('Данные изменились. Проверьте коды заново.')
 
@@ -372,13 +411,17 @@ def build_gismt_panel(parent):
         nonlocal busy
         busy = active
         state = 'disabled' if active else 'normal'
-        for widget in (run,find,inn,entry,*tools.winfo_children()):
+        for widget in (run,find,inn,entry,*[w for w in tools.winfo_children() if isinstance(w,ttk.Button)]):
             widget.configure(state=state)
         combo.configure(state='disabled' if active else 'readonly')
         export_button.configure(state='normal' if cached is not None and not active else 'disabled')
 
     def check_worker(auth,codes,errors):
-        report = check_batch(TrueApiReader(auth),codes,lambda msg: tasks.put(('progress',msg)))
+        try:
+            auth.token()
+            report = check_batch(TrueApiReader(auth),codes,lambda msg: tasks.put(('progress',msg)))
+        finally:
+            auth.http.close()
         report.warnings.extend(errors)
         report.checked_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         return report
@@ -397,6 +440,8 @@ def build_gismt_panel(parent):
                     kind, value = tasks.get_nowait()
                     if kind=='progress':
                         status.set(value)
+                        if '%' in value:
+                            bar.configure(value=int(value.split('%')[0]))
                         continue
                     if kind=='error':
                         status.set(failure)
@@ -428,6 +473,7 @@ def build_gismt_panel(parent):
                 'Не удалось сохранить Excel. Выберите другой файл и повторите сохранение.')
 
     def start():
+        nonlocal session
         if busy:
             return
         try:
@@ -435,7 +481,10 @@ def build_gismt_panel(parent):
                 raise ValueError('Выберите сертификат УКЭП.')
             remember()
             tax = inn.get().strip()
-            auth = AuthSession(tax,certs[combo.current()]['thumbprint'],base_url=PROD)
+            thumb = certs[combo.current()]['thumbprint']
+            if session is None or (session.inn,session.thumbprint)!=(tax,thumb):
+                session = AuthSession(tax,thumb,base_url=PROD)
+            auth = session
             codes, errors, repeats = parse([entry.get('1.0','end-1c')])
             if not codes:
                 raise ValueError(errors[0] if errors else 'Добавьте КИЗ или транспортные упаковки.')
@@ -447,12 +496,29 @@ def build_gismt_panel(parent):
             return
         invalidate()
         entry.edit_modified(False)
+        bar.configure(value=0)
+        log.configure(state='normal')
+        log.delete('1.0','end')
+        log.configure(state='disabled')
         status.set(f'Вход в ГИС МТ. Уникальных кодов: {len(codes)}')
         def completed(report):
             nonlocal cached
             cached = (report,tax)
-            write(result_summary(report,repeats,len(errors)))
-            status.set('Проверка завершена. Можно сформировать отчёт в Excel.')
+            write(list(summary_parts(report,repeats,len(errors))))
+            from gismt_outline import tone
+            from collections import Counter
+            counts=Counter(tone(m['status']) for m in report.marks)
+            totals[:] = [len(report.marks),len(report.packages),counts['ok'],counts['warn'],counts['bad']]
+            if not chart.winfo_manager():
+                toggle_log()
+            paint()
+            bar.configure(value=100)
+            seconds=max(report.elapsed,.001)
+            status.set(f'100%  ·  {report.count} кодов за {seconds:.1f} с  ·  {report.count/seconds:.0f} код/с  ·  Предупреждений: {len(report.warnings)}')
+            for warning in report.warnings[:30]:
+                write(warning,'warn')
+            if len(report.warnings)>30:
+                write('Показаны первые 30 предупреждений.','warn')
         execute(lambda: check_worker(auth,codes,errors),completed,
                 'Проверка прервана. Подробности в журнале.')
 
@@ -465,17 +531,20 @@ def build_gismt_panel(parent):
             return
         add_files([path], upd_only=True)
 
-    find = ttk.Button(panel,text='Найти УКЭП',command=refresh)
-    find.grid(row=2,column=2,padx=4)
+    find = ttk.Button(fields,text='Найти УКЭП',command=refresh)
+    find.grid(row=0,column=4,padx=4)
     for name,cmd in [('Добавить Excel / TXT',add_files),
                      ('Очистить',lambda:entry.delete('1.0','end'))]:
         ttk.Button(tools,text=name,command=cmd).pack(side='left',padx=3)
-    run = ttk.Button(actions,text='Проверить коды',command=start)
-    run.pack(side='left',padx=3,ipady=4)
-    export_button = ttk.Button(actions,text='Сформировать отчёт в Excel',state='disabled',command=export_checked)
-    export_button.pack(side='left',padx=3,ipady=4)
+    run = ttk.Button(actions,text='Проверить коды',style='Green.TButton',command=start)
+    run.pack(side='left',padx=3,ipady=2,fill='x',expand=True)
+    export_button = ttk.Button(actions,text='Сохранить в Excel',state='disabled',command=export_checked)
+    export_button.pack(side='left',padx=3,ipady=2,fill='x',expand=True)
     tax_var.trace_add('write',invalidate)
-    combo.bind('<<ComboboxSelected>>',invalidate)
+    combo.bind('<<ComboboxSelected>>',invalidate,add='+')
     entry.bind('<<Modified>>',changed)
     win.after(150,refresh)
-    return load_upd, remember, lambda: busy
+    def shutdown():
+        remember()
+        drop_session()
+    return load_upd, shutdown, lambda: busy

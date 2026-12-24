@@ -35,6 +35,16 @@ def cells(path, upd_only=False):
                 is_upd = first[:2] == ('ИдентТрансУпак','КИЗ')
                 if upd_only and not is_upd:
                     continue
+                if first[:2] == ('Статус','CIS') or first == ('Статус',None,None,None) or (first and str(first[0]).startswith('Проверка КМ   •')):
+                    second = next(rows, ())
+                    if first[:2] == ('Статус','CIS') or second[:2] == ('Статус','CIS'):
+                        if first[:2] == ('Статус','CIS') and len(second)>1:
+                            yield second[1]
+                        for row in rows:
+                            if len(row)>1:
+                                yield row[1]
+                        continue
+                    yield from second
                 if not is_upd:
                     yield from first
                 for row in rows:
@@ -70,13 +80,50 @@ def parse(values):
 
 def check_batch(reader, codes, progress=lambda message: None):
     result = HierarchyResult(codes[0] if len(codes)==1 else f'Всего кодов: {len(codes)}')
-    for i in range(0, len(codes), reader.batch_size):
-        reader.read(codes[i:i+reader.batch_size])
-        progress(f'Запрошено {min(i+reader.batch_size,len(codes))} из {len(codes)}')
+    import time
+    from gismt_bridge import GisMtError
+    start = time.monotonic()
+    done = 0
+    known = dict.fromkeys(codes)
+    def advance(n):
+        nonlocal done
+        done += n
+        elapsed = max(.001,time.monotonic()-start)
+        rate = done/elapsed
+        left = f'осталось ~{round((len(known)-done)/rate)} с' if final else 'раскрываем КИТУ'
+        if not final:
+            progress(f'Раскрытие КИТУ  ·  получено {done} кодов  ·  {elapsed:.1f} с')
+            return
+        progress(f'{done*100//len(known)}%  ·  {done} из {len(known)}  ·  {rate:.0f} код/с  ·  {elapsed:.1f} с  ·  {left}')
+    final = not any(c.startswith('00') for c in codes)
+    reader.read(codes,advance)
+    level = [c for c in known if c.startswith('00')]
+    leaves = []
+    for depth in range(9):
+        if not level:
+            break
+        next_level = []
+        for state in reader.read(level).values():
+            for child in state.children or ():
+                if child in known:
+                    continue
+                if child.startswith('00') and depth==8:
+                    raise GisMtError('Превышена глубина вложенности КИТУ.')
+                if len(known)>=500000:
+                    raise GisMtError('Более 500 000 кодов. Разделите проверку.')
+                known[child] = None
+                (next_level if child.startswith('00') else leaves).append(child)
+        level = next_level
+        if level:
+            reader.read(level,advance)
+    final = True
+    if leaves:
+        advance(0)
+        reader.read(leaves,advance)
     marks, packages = {}, {}
     for code in codes:
         if code.startswith('00'):
-            progress('Проверка вложений ' + code)
+
             part = reader.expand_sscc(code)
             for item in part.packages:
                 old = packages.get(item['sscc'])
@@ -96,4 +143,13 @@ def check_batch(reader, codes, progress=lambda message: None):
             result.warnings.extend(f'{code}: {warning}' for warning in part.warnings)
     result.marks = list(marks.values())
     result.packages = list(packages.values())
+    names = {}
+    for mark in result.marks:
+        if mark['product'] not in ('','-','—'):
+            names.setdefault(mark['gtin'],mark['product'])
+    for mark in result.marks:
+        if mark['product'] in ('','-','—'):
+            mark['product'] = names.get(mark['gtin'],'Не найдено')
+    result.elapsed = time.monotonic()-start
+    result.count = done
     return result

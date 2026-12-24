@@ -201,12 +201,14 @@ class IntegrationTests(unittest.TestCase):
             path = Path(tmp)/'report.xlsx'
             save_result_xlsx(report, path)
             book = load_workbook(path)
-            self.assertEqual(len(book.sheetnames), 4)
-            self.assertEqual(book['Транспортные упаковки']['A2'].value, BOX)
-            sheet = book['КМ и владельцы']
-            self.assertEqual([cell.value for cell in sheet['L'][1:]], ['Да','Нет','Неизвестно'])
-            self.assertEqual(sheet['E3'].value, '0123456789')
-            self.assertEqual(sheet['F3'].data_type, 's')
+            self.assertEqual(book.sheetnames,['Статусы'])
+            sheet = book.active
+            self.assertEqual([c.value for c in sheet[2]],['Статус','CIS','Артикул КМ','Наименование товара','Наименование владельца'])
+            self.assertEqual(sheet['B4'].value,BOX)
+            self.assertEqual(sheet['E6'].data_type,'s')
+            self.assertEqual(sheet['E6'].value,'=1+2')
+            self.assertEqual([m['matches_inn'] for m in report.marks],['Да','Нет','Неизвестно'])
+            self.assertEqual(report.marks[1]['owner_inn'],'0123456789')
             book.close()
 
     def test_refresh(self):
@@ -298,8 +300,8 @@ class MixedCodes(unittest.TestCase):
         buf = BytesIO()
         save_result_xlsx(result,buf)
         wb = load_workbook(buf)
-        self.assertEqual(wb['КМ и владельцы'].max_row,4)
-        self.assertEqual(wb['Транспортные упаковки']['A2'].value,BOX)
+        self.assertEqual(wb.sheetnames,['Статусы'])
+        self.assertCountEqual([c.value for c in wb.active['B'][2:] if c.value],[BOX,KI1,KI2,KI3])
         wb.close()
 
     def test_invalid(self):
@@ -327,11 +329,11 @@ class OutlineTests(unittest.TestCase):
         self.assertEqual(sheet.title,'Статусы')
         self.assertFalse(sheet.sheet_properties.outlinePr.summaryBelow)
         self.assertTrue(sheet.sheet_view.showOutlineSymbols)
-        self.assertEqual([sheet.row_dimensions[i].outlineLevel for i in range(2,9)],[0,1,2,3,3,0,1])
-        self.assertEqual([c.value for c in sheet['B'][1:]],[None,PAL,BOX,KI1,KI2,None,KI3])
-        self.assertEqual(sheet['A6'].value,'Выбыл из оборота')
-        self.assertNotEqual(sheet['A6'].fill.fgColor.rgb,sheet['A5'].fill.fgColor.rgb)
-        self.assertEqual(sheet['B3'].data_type,'s')
+        self.assertEqual([sheet.row_dimensions[i].outlineLevel for i in range(3,10)],[0,1,2,3,3,0,1])
+        self.assertEqual([c.value for c in sheet['B'][2:]],[None,PAL,BOX,KI1,KI2,None,KI3])
+        self.assertEqual(sheet['A7'].value,'Выбыл из оборота')
+        self.assertNotEqual(sheet['A7'].fill.fgColor.rgb,sheet['A6'].fill.fgColor.rgb)
+        self.assertEqual(sheet['B4'].data_type,'s')
         book.close()
 
     def test_upd_transfer(self):
@@ -401,6 +403,12 @@ class SeparateExportTests(unittest.TestCase):
                      'В обороте: 1','Выведено из оборота: 1','Статус не подтверждён: 1','Повторов: 2'):
             self.assertIn(part,text)
 
+    def test_colors(self):
+        from gismt_tk import summary_parts
+        from types import SimpleNamespace
+        r = SimpleNamespace(marks=[dict(status=x) for x in ('INTRODUCED','RETIRED',None)],packages=[],warnings=['demo'])
+        self.assertEqual([tag for msg,tag in summary_parts(r) if tag],['ok','bad','warn','ok','ok','warn'])
+
     def test_inn_secondary_location(self):
         from unittest.mock import patch
         from tempfile import TemporaryDirectory
@@ -443,7 +451,7 @@ class SeparateExportTests(unittest.TestCase):
             stream = BytesIO()
             save_result_xlsx(report,stream)
             wb = load_workbook(stream)
-            self.assertEqual(wb['Предупреждения']['B3'].value,report.checked_at)
+            self.assertEqual(wb.properties.subject,report.checked_at)
             wb.close()
         self.assertEqual(transport.calls,calls)
 
