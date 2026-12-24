@@ -100,7 +100,7 @@ class Shipments(unittest.TestCase):
             self.assertEqual(s['E3'].border.bottom.style,'medium')
             self.assertEqual(s['E4'].border.bottom.style,'thin')
             self.assertEqual(s['E5'].border.bottom.style,'thin')
-            self.assertEqual(parse(cells(filename)),([KI3,KI1,KI2,BOX],[],0) if s['A3'].value==KI3 else ([KI1,KI2,KI3,BOX],[],0))
+            self.assertEqual(parse(cells(filename)),([KI1,KI2,KI3,BOX],[],0))
             book.close()
 
     def test_wrong_direction_cancelled_failed_and_other_seller(self):
@@ -202,3 +202,23 @@ class Shipments(unittest.TestCase):
             _Transport().post('https://example.invalid/history',params={'cis':'A+B?/&%#'},timeout=5)
             self.assertTrue(send.call_args.args[0].endswith('cis=A%2BB%3F%2F%26%25%23'))
             self.assertEqual(send.call_args.args[2],b'')
+
+    def test_direct_and_earlier_packaged_shipment(self):
+        self.moves[BOX]=[movement(BOX,'first',5)]
+        self.docs['first']=document(BOX,number='OLD')
+        self.docs['first']['body']['updDate']=stamp(5)
+        self.links[KI1]=[link(KI1,BOX,3),link(KI1,BOX,9,'DISAGGREGATION')]
+        self.assertEqual([s.number for s in self.run_search()[KI1]],['DEMO-1','OLD'])
+
+    def test_nested_shipment_document_only_on_leaf_event(self):
+        self.links[KI1]=[link(KI1,BOX,3)]
+        self.links[BOX]=[link(BOX,PAL,4)]
+        self.docs['d1']=document(PAL)
+        self.assertTrue(self.run_search()[KI1])
+        self.links[BOX].append(link(BOX,PAL,8,'DISAGGREGATION'))
+        self.assertFalse(self.run_search()[KI1])
+
+    def test_no_doc_when_history_cis_is_different(self):
+        self.moves[KI1]=[movement(KI2)]
+        self.assertFalse(self.run_search()[KI1])
+        self.assertIn('Неполные данные',self.report.marks[0]['shipment_notes'])

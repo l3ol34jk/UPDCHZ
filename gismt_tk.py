@@ -212,8 +212,9 @@ def build_gismt_panel(parent):
     shipment_box = ttk.Checkbutton(options, text='Определить УПД отгрузки',
                                    variable=lookup, command=lambda: invalidate())
     shipment_box.pack(side='left',padx=4)
-    ttk.Label(options,text='Дополнительные запросы по каждому КИЗ',
-              foreground='#53685F').pack(side='left',padx=6)
+    lookup_hint = ttk.Label(options,text='Дополнительные запросы по каждому КИЗ',
+                            foreground='#53685F')
+    lookup_hint.pack(side='left',padx=6)
     def stop_search():
         cancel_lookup.set()
         stop_button.configure(state='disabled')
@@ -430,6 +431,7 @@ def build_gismt_panel(parent):
         busy = active
         if not active:
             stop_button.pack_forget()
+            lookup_hint.pack(side='left',padx=6)
         state = 'disabled' if active else 'normal'
         for widget in (run,find,inn,entry,shipment_box,*[w for w in tools.winfo_children() if isinstance(w,ttk.Button)]):
             widget.configure(state=state)
@@ -467,6 +469,7 @@ def build_gismt_panel(parent):
                 while True:
                     kind, value = tasks.get_nowait()
                     if kind=='shipments':
+                        lookup_hint.pack_forget()
                         stop_button.configure(state='normal')
                         stop_button.pack(side='right')
                         continue

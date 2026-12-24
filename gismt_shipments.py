@@ -129,18 +129,22 @@ class ShipmentLookup:
                 raise ValueError('Неоднозначный ответ по документу')
             doc = rows[0]
             kind = doc['type']
+            if not isinstance(kind, str) or not kind:
+                raise ValueError('Не указан тип документа')
             if kind not in {UPD, FIX, 'FIXATION', *CORRECTIONS} or doc.get('input') is True:
                 return None
             if doc['status'] == 'CANCELLED':
                 return None
             body = doc['body']
+            if not body['sellerInfo']['inn']:
+                raise ValueError('Не указан продавец')
             if str(body['sellerInfo']['inn']) != self.inn:
                 return None
             buyer = body['buyerInfo']
             shipment = Shipment(_str(body['upd']), _date(body['updDate']),
                                 _str(buyer.get('name')), _str(buyer['inn']),
                                 _str(body.get('updFix')) if kind == FIX else '')
-            if not shipment.number or not shipment.date or not shipment.inn:
+            if not shipment.number or not shipment.date or not re.fullmatch(r'[0-9]{10}(?:[0-9]{2})?', shipment.inn):
                 raise ValueError('Недостаточно реквизитов УПД')
             identity = (kind, doc['status'], shipment)
             if page == 1:
@@ -168,6 +172,7 @@ class ShipmentLookup:
     def resolve(self, code):
         """Use only the package at this event or a dated chain of historical parents."""
         issues, found, revisions = set(), {}, {}
+        pending = {}
         checked = set()
 
         def guarded(fn, arg, fallback):
@@ -190,8 +195,13 @@ class ShipmentLookup:
             if node in checked:
                 return
             checked.add(node)
-            needs_parent = False
-            matched_here = False
+            # Sometimes the document ID is present only on the child's event.
+            # Require all aggregation intervals to contain that same event.
+            if left:
+                for key, (stamp, group, doc) in pending.items():
+                    if (stamp and left < stamp and (not right or stamp < right)
+                            and current in doc.codes):
+                        found[key] = (group, doc.shipment)
             events = guarded(self.history, current, ())
             for event in events:
                 if self.stop:
@@ -206,6 +216,8 @@ class ShipmentLookup:
                 if left and not stamp:
                     issues.add('Нет времени операции')
                     continue
+                if left and stamp in (left, right):
+                    issues.add('Проверьте время вложения')
                 if left and (stamp <= left or (right and stamp >= right)):
                     continue
                 doc = guarded(self.document, key, None)
@@ -228,27 +240,27 @@ class ShipmentLookup:
                 parent = _code(event.get('parent'))
                 if current in doc.codes or (parent and parent in doc.codes):
                     found[key] = (group, s)
-                    matched_here = True
                 else:
-                    needs_parent = True
+                    pending[key] = (stamp, group, doc)
 
-            if matched_here and not needs_parent and not any(e.get('parent') for e in events):
-                return
+            # A unit sold on its own may also have an earlier sale inside a box.
             changes = guarded(self.links, current, [])
             for i, (start, action, parent) in enumerate(changes):
                 if action != 'AGGREGATION':
-                    if action == 'TRANSFORMATION':
+                    if action not in ('DISAGGREGATION', 'AUTODISAGGREGATED', 'AUTODISAGGREGATION'):
                         issues.add('Проверьте вложенность')
                     continue
                 end = changes[i+1][0] if i+1 < len(changes) else None
                 begin = max(left, start) if left else start
                 until = min(right, end) if right and end else right or end
+                if end == start:
+                    issues.add('Проверьте время вложения')
+                    continue
                 if not until or begin < until:
                     visit(parent, chain + (current,), begin, until)
-            if needs_parent and not found:
-                issues.add('КИЗ не подтверждён в УПД')
-
         visit(code, ())
+        if pending.keys() - found.keys():
+            issues.add('КИЗ не подтверждён в УПД')
         matches = [s for group, s in found.values()
                    if int(s.correction or 0) >= revisions.get(group, 0)]
         if revisions:

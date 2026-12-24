@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+from threading import Event
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,10 +15,13 @@ class Panel(unittest.TestCase):
         from gismt_tk import build_gismt_panel
         from test_gismt_bridge import KI1, item, make_reader, Resp
         reader, http = make_reader({KI1:item(KI1)})
+        gate = Event()
         old = http.post
         http.close = lambda: None
         def post(url, **kwargs):
             if url.endswith('/history'):
+                if not gate.wait(8):
+                    raise TimeoutError('No UI response')
                 return Resp([])
             if url.endswith('/history/list'):
                 return Resp({'cisAggregation':[]})
@@ -55,7 +59,19 @@ class Panel(unittest.TestCase):
             option.invoke()
             widgets['Проверить коды'].invoke()
             self.assertTrue(busy())
+            until(lambda: widgets['Остановить поиск УПД'].winfo_manager() == 'pack')
+            self.assertTrue(option.instate(['disabled']))
+            gate.set()
             until(lambda:not busy())
             self.assertTrue(save.instate(['!disabled']))
+            from openpyxl import load_workbook
+            target = os.path.join(d, 'test.xlsx')
+            with patch('gismt_tk.filedialog.asksaveasfilename', return_value=target):
+                save.invoke()
+                until(lambda:not busy())
+            wb = load_workbook(target)
+            self.assertEqual(wb.active['A3'].value, KI1)
+            self.assertEqual(wb.active['F3'].value, 'Не найден')
+            wb.close()
             option.invoke()
             self.assertTrue(save.instate(['disabled']))
