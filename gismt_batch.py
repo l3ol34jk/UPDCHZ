@@ -29,6 +29,7 @@ def cells(path, upd_only=False):
     elif ext in ('.xlsx', '.xlsm'):
         book = load_workbook(path, read_only=True, data_only=True)
         try:
+            seen = set()
             for sheet in book:
                 rows = iter(sheet.values)
                 first = next(rows, ())
@@ -36,7 +37,6 @@ def cells(path, upd_only=False):
                     headers = next(rows, ())
                     if headers[:2] == ('КИЗ', 'Артикул'):
                         # Repeated shipments for the same KIZ must not inflate duplicate counts.
-                        seen = set()
                         for row in rows:
                             if not row or not row[0] or row[0] == 'Транспортные упаковки':
                                 continue

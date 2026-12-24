@@ -89,7 +89,7 @@ class Shipments(unittest.TestCase):
             filename = Path(d)/'sheet.xlsx'
             save_result_xlsx(self.report,filename)
             book = load_workbook(filename)
-            self.assertEqual(book.sheetnames,['Проверка КМ'])
+            self.assertEqual(book.sheetnames,['Проверка КМ','DEMO-1','Без УПД'])
             s=book.active
             self.assertEqual(s.auto_filter.ref,'A2:H5')
             self.assertEqual(s['F3'].value,'DEMO-1')

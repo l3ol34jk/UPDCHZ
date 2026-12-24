@@ -46,7 +46,11 @@ import os
 import tempfile
 
 
-def report_name():
+def report_name(report=None):
+    if getattr(report, 'shipments_enabled', False):
+        from report_names import excel_filename, shipment_groups
+        return excel_filename((s.number, s.buyer, s.inn)
+                              for s in shipment_groups(report).values())
     return datetime.now().strftime('gwirio %d.%m.%Y.xlsx')
 
 
@@ -212,7 +216,7 @@ def build_gismt_panel(parent):
     shipment_box = ttk.Checkbutton(options, text='Определить УПД отгрузки',
                                    variable=lookup, command=lambda: invalidate())
     shipment_box.pack(side='left',padx=4)
-    lookup_hint = ttk.Label(options,text='Дополнительные запросы по каждому КИЗ',
+    lookup_hint = ttk.Label(options,text='Отдельная вкладка Excel для каждого УПД',
                             foreground='#53685F')
     lookup_hint.pack(side='left',padx=6)
     def stop_search():
@@ -494,7 +498,7 @@ def build_gismt_panel(parent):
             return
         report, tax = cached
         target = filedialog.asksaveasfilename(parent=win,defaultextension='.xlsx',
-            filetypes=[('Excel','*.xlsx')],initialfile=report_name())
+            filetypes=[('Excel','*.xlsx')],initialfile=report_name(report))
         if not target:
             return
         def save():
