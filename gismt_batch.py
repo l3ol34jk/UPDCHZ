@@ -32,6 +32,19 @@ def cells(path, upd_only=False):
             for sheet in book:
                 rows = iter(sheet.values)
                 first = next(rows, ())
+                if first and str(first[0]).startswith('UPDCHZ ') and 'Проверка КМ' in str(first[0]):
+                    headers = next(rows, ())
+                    if headers[:2] == ('КИЗ', 'Артикул'):
+                        # Repeated shipments for the same KIZ must not inflate duplicate counts.
+                        seen = set()
+                        for row in rows:
+                            if not row or not row[0] or row[0] == 'Транспортные упаковки':
+                                continue
+                            if row[0] not in seen and not upd_only:
+                                seen.add(row[0])
+                                yield row[0]
+                        continue
+                    yield from headers
                 is_upd = first[:2] == ('ИдентТрансУпак','КИЗ')
                 if upd_only and not is_upd:
                     continue

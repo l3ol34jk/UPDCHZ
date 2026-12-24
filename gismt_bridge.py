@@ -36,6 +36,12 @@ class GisMtError(RuntimeError):
     pass
 
 
+class RequestError(GisMtError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"True API вернул HTTP {status}")
+
+
 def clean_code(code: str) -> str:
     """Normalize standard GS1 prefixes; keep optional SSCC AI fields intact."""
     if not isinstance(code, str):
@@ -350,13 +356,13 @@ class _Transport:
             connection.close()
             raise
 
-    def get(self, url, timeout):
-        return self._send(url, timeout)
+    def get(self, url, timeout, headers=None):
+        return self._send(url, timeout, headers=headers)
 
     def post(self, url, timeout, params=None, headers=None, **kwargs):
         if params:
             url += '?' + urlencode(params)
-        return self._send(url, timeout, json.dumps(kwargs['json']).encode(), headers)
+        return self._send(url, timeout, json.dumps(kwargs['json']).encode() if 'json' in kwargs else b'', headers)
 
 
 class AuthSession:
@@ -512,6 +518,11 @@ class TrueApiReader:
 
     def _request(self, batch: list[str]) -> list[dict]:
         url = self.auth.base_url + "/api/v3/true-api/cises/info"
+        reply = self.request_json(url, params={"pg":self.pg}, json=batch)
+        return self._items(reply)
+
+    def request_json(self, url, *, get=False, missing_ok=False, **kwargs):
+        """Authenticated read with the same retry policy for codes and documents."""
         from contextlib import nullcontext
         from http.client import HTTPException
         refreshed = False
@@ -523,9 +534,10 @@ class TrueApiReader:
                     delay = self.pause_until - time.monotonic()
                     if delay > 0:
                         time.sleep(delay)
-                    reply = self.auth.http.post(url, params={"pg":self.pg}, json=batch,
-                        headers={"Authorization":"Bearer "+token, "Accept":"application/json",
-                                 "Content-Type":"application/json"}, timeout=40)
+                    send = self.auth.http.get if get else self.auth.http.post
+                    reply = send(url, headers={"Authorization":"Bearer "+token,
+                                               "Accept":"application/json"},
+                                 timeout=40, **kwargs)
             except (OSError, HTTPException):
                 if attempts >= 2:
                     raise GisMtError("ГИС МТ не отвечает после трёх попыток.") from None
@@ -550,8 +562,12 @@ class TrueApiReader:
                 else:
                     time.sleep(delay)
                 continue
+            if missing_ok and reply.status_code == 404:
+                return []
+            if reply.status_code >= 400:
+                raise RequestError(reply.status_code)
             reply.raise_for_status()
-            return self._items(reply.json())
+            return reply.json()
 
     def read(self, codes: list[str], on_batch=None) -> dict[str, CodeState]:
         normalized = list(dict.fromkeys(clean_code(code) for code in codes))

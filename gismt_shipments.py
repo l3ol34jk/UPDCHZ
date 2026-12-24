@@ -1,0 +1,285 @@
+"""Read-only shipment tracing. True API sections 5.2, 5.4 and 6.3."""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from functools import lru_cache
+import re
+import time
+from urllib.parse import quote
+
+from gismt_bridge import clean_code, GisMtError, RequestError
+
+UPD = 'UNIVERSAL_TRANSFER_DOCUMENT'
+FIX = UPD + '_FIX'
+CORRECTIONS = {'UNIVERSAL_CORRECTION_DOCUMENT', 'UNIVERSAL_CORRECTION_DOCUMENT_FIX'}
+PAGE = 36000
+
+
+@dataclass(frozen=True)
+class Shipment:
+    number: str
+    date: str
+    buyer: str
+    inn: str
+    correction: str = ''
+
+
+@dataclass(frozen=True)
+class Document:
+    kind: str
+    status: str
+    shipment: Shipment
+    codes: frozenset
+
+
+def _code(value):
+    try:
+        return clean_code(value)
+    except ValueError:
+        return None
+
+
+def _when(value):
+    if not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _date(value):
+    # The invoice's calendar date, not the time of API processing.
+    return datetime.fromisoformat(value).date().isoformat() if value else ''
+
+
+def _rows(data):
+    if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+        raise ValueError('Некорректный список ГИС МТ')
+    return data
+
+
+def _str(value):
+    if not isinstance(value, (str, int)):
+        return ''
+    return re.sub(r'[\x00-\x1f]', ' ', str(value)).strip()
+
+
+class ShipmentLookup:
+    def __init__(self, reader, cancelled):
+        self.reader = reader
+        self.cancelled = cancelled
+        self.base = reader.auth.base_url
+        self.inn = reader.auth.inn
+        self.stop = ''
+        # Scope caches to this check, never to the session, user or disk.
+        self.document = lru_cache(maxsize=128)(self._document)
+        self.history = lru_cache(maxsize=1024)(self._history)
+        self.links = lru_cache(maxsize=1024)(self._links)
+
+    def request(self, path, **kwargs):
+        if self.cancelled():
+            self.stop = 'Поиск остановлен'
+        if self.stop:
+            raise GisMtError(self.stop)
+        try:
+            return self.reader.request_json(self.base + path, **kwargs)
+        except RequestError as error:
+            if error.status in (401, 429) or error.status >= 500:
+                self.stop = f'Поиск прерван (HTTP {error.status})'
+            raise
+        except GisMtError:
+            self.stop = 'ГИС МТ недоступна'
+            raise
+
+    def _history(self, code):
+        data = self.request('/api/v3/true-api/cises/history',
+                            params={'cis': code}, missing_ok=True)
+        result = []
+        for event in _rows(data):
+            if _code(event.get('cis')) != code:
+                raise ValueError('Некорректный код события')
+            result.append(event)
+        return result
+
+    def _links(self, code):
+        response = self.request('/api/v3/true-api/cises/history/list',
+                                json={'cis': code})
+        changes = []
+        for row in _rows(response['cisAggregation']):
+            parent = _code(row.get('parent'))
+            stamp = _when(row.get('operationDate'))
+            if _code(row.get('cis')) != code or not parent or not stamp:
+                raise ValueError('Не удалось установить вложенность')
+            changes.append((stamp, row.get('operationType'), parent))
+        changes.sort(key=lambda c: c[0])
+        return changes
+
+    def _document(self, key):
+        if not key or key in ('.','..') or len(key) > 1024:
+            raise ValueError('Некорректный ID')
+        path = '/api/v4/true-api/doc/' + quote(key, safe='') + '/info'
+        codes = set()
+        page = 1
+        seen = 0
+        while True:
+            data = self.request(f'{path}?body=true&limit={PAGE}&pageNumber={page}', get=True)
+            rows = _rows(data if isinstance(data, list) else [data])
+            if len(rows) != 1 or rows[0].get('number') != key:
+                raise ValueError('Неоднозначный ответ по документу')
+            doc = rows[0]
+            kind = doc['type']
+            if kind not in {UPD, FIX, 'FIXATION', *CORRECTIONS} or doc.get('input') is True:
+                return None
+            if doc['status'] == 'CANCELLED':
+                return None
+            body = doc['body']
+            if str(body['sellerInfo']['inn']) != self.inn:
+                return None
+            buyer = body['buyerInfo']
+            shipment = Shipment(_str(body['upd']), _date(body['updDate']),
+                                _str(buyer.get('name')), _str(buyer['inn']),
+                                _str(body.get('updFix')) if kind == FIX else '')
+            if not shipment.number or not shipment.date or not shipment.inn:
+                raise ValueError('Недостаточно реквизитов УПД')
+            identity = (kind, doc['status'], shipment)
+            if page == 1:
+                first = identity
+            elif first != identity:
+                raise ValueError('За время проверки УПД изменился')
+            products = _rows(body['products'])
+            previous = len(codes)
+            for product in products:
+                if product.get('codeType') != 'OSU':
+                    code = _code(product.get('code'))
+                    if code:
+                        codes.add(code)
+            seen += len(products)
+            total = body.get('productsTotal')
+            if total is not None and seen >= int(total):
+                break
+            if total is None and len(products) < PAGE:
+                break
+            if not products or (page > 1 and len(codes) == previous) or page >= 100:
+                raise ValueError('Неполный список кодов')
+            page += 1
+        return Document(*first, frozenset(codes))
+
+    def resolve(self, code):
+        """Use only the package at this event or a dated chain of historical parents."""
+        issues, found, revisions = set(), {}, {}
+        checked = set()
+
+        def guarded(fn, arg, fallback):
+            try:
+                return fn(arg)
+            except RequestError as exc:
+                issues.add('Нет доступа' if exc.status == 403 else f'Ошибка HTTP {exc.status}')
+            except (GisMtError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                issues.add(self.stop or 'Неполные данные')
+            return fallback
+
+        def visit(current, chain, left=None, right=None):
+            if self.stop:
+                issues.add(self.stop)
+                return
+            if current in chain or len(chain) > 8 or len(checked) >= 128:
+                issues.add('Проверьте вложенность')
+                return
+            node = (current, left, right)
+            if node in checked:
+                return
+            checked.add(node)
+            needs_parent = False
+            matched_here = False
+            events = guarded(self.history, current, ())
+            for event in events:
+                if self.stop:
+                    issues.add(self.stop)
+                    return
+                key = event.get('docId')
+                if not isinstance(key, str) or not key.strip():
+                    if event.get('turnoverType'):
+                        issues.add('Нет ID документа')
+                    continue
+                stamp = _when(event.get('timestamp')) or _when(event.get('operationDate'))
+                if left and not stamp:
+                    issues.add('Нет времени операции')
+                    continue
+                if left and (stamp <= left or (right and stamp >= right)):
+                    continue
+                doc = guarded(self.document, key, None)
+                if not doc:
+                    continue
+                s = doc.shipment
+                group = (s.number, s.date, s.inn)
+                if doc.status != 'CHECKED_OK' or doc.kind == 'FIXATION':
+                    issues.add('Проверьте статус УПД')
+                    continue
+                if doc.kind in CORRECTIONS:
+                    issues.add('Есть УКД')
+                    continue
+                # A corrected document may have removed the code.
+                if doc.kind == FIX:
+                    if not re.fullmatch(r'[0-9]{1,9}', s.correction):
+                        issues.add('Проверьте УПДи')
+                        continue
+                    revisions[group] = max(revisions.get(group, 0), int(s.correction))
+                parent = _code(event.get('parent'))
+                if current in doc.codes or (parent and parent in doc.codes):
+                    found[key] = (group, s)
+                    matched_here = True
+                else:
+                    needs_parent = True
+
+            if matched_here and not needs_parent and not any(e.get('parent') for e in events):
+                return
+            changes = guarded(self.links, current, [])
+            for i, (start, action, parent) in enumerate(changes):
+                if action != 'AGGREGATION':
+                    if action == 'TRANSFORMATION':
+                        issues.add('Проверьте вложенность')
+                    continue
+                end = changes[i+1][0] if i+1 < len(changes) else None
+                begin = max(left, start) if left else start
+                until = min(right, end) if right and end else right or end
+                if not until or begin < until:
+                    visit(parent, chain + (current,), begin, until)
+            if needs_parent and not found:
+                issues.add('КИЗ не подтверждён в УПД')
+
+        visit(code, ())
+        matches = [s for group, s in found.values()
+                   if int(s.correction or 0) >= revisions.get(group, 0)]
+        if revisions:
+            issues.add('Есть УПДи')
+        return sorted(matches, key=lambda x: (x.date, x.number), reverse=True), sorted(issues)
+
+
+def lookup_shipments(reader, report, progress, cancelled=lambda: False):
+    start = time.monotonic()
+    lookup = ShipmentLookup(reader, cancelled)
+    report.shipments_enabled = True
+    count, partial = 0, 0
+    size = len(report.marks)
+    try:
+        for index, mark in enumerate(report.marks, 1):
+            if cancelled():
+                lookup.stop = 'Поиск остановлен'
+            if lookup.stop:
+                mark['shipments'], mark['shipment_notes'] = [], [lookup.stop]
+            else:
+                mark['shipments'], mark['shipment_notes'] = lookup.resolve(mark['km'])
+            count += bool(mark['shipments'])
+            partial += bool(mark['shipment_notes'])
+            if index == size or not lookup.stop:
+                progress(f'{index*100//size}%  ·  Поиск УПД  ·  {index} из {size}  ·  КИЗ с УПД: {count}')
+    finally:
+        for cache in (lookup.history, lookup.document, lookup.links):
+            cache.cache_clear()
+    report.shipment_count = count
+    report.elapsed = getattr(report, 'elapsed', 0) + time.monotonic() - start
+    if partial:
+        report.warnings.insert(0, f'УПД требуют сверки или поиск неполный: {partial} КИЗ. См. столбец F.')
+    if lookup.stop:
+        report.warnings.insert(0, lookup.stop)

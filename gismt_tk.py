@@ -31,8 +31,12 @@ def save_result_xlsx(report, path, environment='', inn=''):
     book = Workbook()
     book.remove(book.active)
     book.properties.subject = getattr(report,'checked_at',None) or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    from gismt_outline import add_outline
-    add_outline(book, report, _text, inn)
+    if getattr(report, 'shipments_enabled', False):
+        from gismt_shipment_excel import add_shipments
+        add_shipments(book, report, _text)
+    else:
+        from gismt_outline import add_outline
+        add_outline(book, report, _text, inn)
     book.save(path)
 
 
@@ -201,6 +205,20 @@ def build_gismt_panel(parent):
     ttk.Label(fields,text='УКЭП').grid(row=0,column=2,padx=6)
     combo = ttk.Combobox(fields,state='readonly',width=22)
     combo.grid(row=0,column=3,sticky='ew')
+    lookup = tk.BooleanVar(value=False)
+    cancel_lookup = threading.Event()
+    options = ttk.Frame(panel)
+    full(options,2)
+    shipment_box = ttk.Checkbutton(options, text='Определить УПД отгрузки',
+                                   variable=lookup, command=lambda: invalidate())
+    shipment_box.pack(side='left',padx=4)
+    ttk.Label(options,text='Дополнительные запросы по каждому КИЗ',
+              foreground='#53685F').pack(side='left',padx=6)
+    def stop_search():
+        cancel_lookup.set()
+        stop_button.configure(state='disabled')
+        status.set('Завершаю текущий запрос. Статусы сохранятся.')
+    stop_button = ttk.Button(options,text='Остановить поиск УПД',command=stop_search)
     from tkinter.font import Font
     panes = tk.PanedWindow(panel, orient='vertical', sashwidth=9, sashrelief='raised',
                            showhandle=True, opaqueresize=True, borderwidth=0,background='#E5EEE9')
@@ -410,16 +428,26 @@ def build_gismt_panel(parent):
     def set_busy(active):
         nonlocal busy
         busy = active
+        if not active:
+            stop_button.pack_forget()
         state = 'disabled' if active else 'normal'
-        for widget in (run,find,inn,entry,*[w for w in tools.winfo_children() if isinstance(w,ttk.Button)]):
+        for widget in (run,find,inn,entry,shipment_box,*[w for w in tools.winfo_children() if isinstance(w,ttk.Button)]):
             widget.configure(state=state)
         combo.configure(state='disabled' if active else 'readonly')
         export_button.configure(state='normal' if cached is not None and not active else 'disabled')
 
-    def check_worker(auth,codes,errors):
+    def check_worker(auth,codes,errors,search):
         try:
             auth.token()
-            report = check_batch(TrueApiReader(auth),codes,lambda msg: tasks.put(('progress',msg)))
+            reader = TrueApiReader(auth)
+            def progress(msg):
+                tasks.put(('progress',msg))
+            report = check_batch(reader,codes,progress)
+            if search:
+                from gismt_shipments import lookup_shipments
+                tasks.put(('shipments',None))
+                progress('0%  ·  Поиск исходящих УПД…')
+                lookup_shipments(reader,report,progress,cancel_lookup.is_set)
         finally:
             auth.http.close()
         report.warnings.extend(errors)
@@ -438,6 +466,10 @@ def build_gismt_panel(parent):
             try:
                 while True:
                     kind, value = tasks.get_nowait()
+                    if kind=='shipments':
+                        stop_button.configure(state='normal')
+                        stop_button.pack(side='right')
+                        continue
                     if kind=='progress':
                         status.set(value)
                         if '%' in value:
@@ -501,6 +533,8 @@ def build_gismt_panel(parent):
         log.delete('1.0','end')
         log.configure(state='disabled')
         status.set(f'Вход в ГИС МТ. Уникальных кодов: {len(codes)}')
+        search = lookup.get()
+        cancel_lookup.clear()
         def completed(report):
             nonlocal cached
             cached = (report,tax)
@@ -515,11 +549,15 @@ def build_gismt_panel(parent):
             bar.configure(value=100)
             seconds=max(report.elapsed,.001)
             status.set(f'100%  ·  {report.count} кодов за {seconds:.1f} с  ·  {report.count/seconds:.0f} код/с  ·  Предупреждений: {len(report.warnings)}')
+            if search:
+                detail = f'КИЗ с УПД: {report.shipment_count} из {len(report.marks)}'
+                status.set(f'{detail}  ·  {seconds:.1f} с  ·  Предупреждений: {len(report.warnings)}')
+                write(detail, 'ok' if report.shipment_count else 'warn')
             for warning in report.warnings[:30]:
                 write(warning,'warn')
             if len(report.warnings)>30:
                 write('Показаны первые 30 предупреждений.','warn')
-        execute(lambda: check_worker(auth,codes,errors),completed,
+        execute(lambda: check_worker(auth,codes,errors,search),completed,
                 'Проверка прервана. Подробности в журнале.')
 
     def load_upd(path):
