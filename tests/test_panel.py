@@ -78,8 +78,9 @@ class Panel(unittest.TestCase):
             widgets['История движения КИЗ'].invoke()
             until(lambda:not busy())
             self.assertEqual(history_calls, [KI1])
-            texts = [w.get('1.0','end') for w in items if isinstance(w,tk.Text)]
-            self.assertTrue(any('Доступных событий нет' in t for t in texts))
+            from gismt_history_table import HistoryTable
+            table = next(w for w in items if isinstance(w,HistoryTable))
+            self.assertIn('Доступных событий нет',table.message.get())
             self.assertTrue(save.instate(['!disabled']))
             widgets['Статусы КИЗ / КИТУ'].invoke()
             option.invoke()

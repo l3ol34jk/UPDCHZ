@@ -263,22 +263,19 @@ def build_gismt_panel(parent):
                       highlightbackground='#BBCBC0')
     chart.pack(fill='both',expand=True)
     history_panel = ttk.Frame(lower)
+    heading = ttk.Label(history_panel,text='История движения КИЗ',font=('Segoe UI',12,'bold'),
+                        background='#DDEBE2',foreground='#163A2A',padding=(8,4))
+    heading.pack(fill='x',padx=3,pady=(2,0))
     chooser = ttk.Frame(history_panel)
-    chooser.pack(fill='x', padx=4, pady=3)
+    chooser.pack(fill='x', padx=4, pady=4)
     ttk.Label(chooser,text='КИЗ').pack(side='left',padx=4)
     history_combo = ttk.Combobox(chooser, state='readonly', width=25)
     history_combo.pack(side='left',fill='x',expand=True)
-    history_text = ScrolledText(history_panel, height=4, width=70,wrap='word',state='disabled',
-                                font=('Segoe UI',10))
-    history_text.pack(fill='both',expand=True)
-    for tag,color in [('ok','#10743C'),('warn','#986000'),('bad','#B42318')]:
-        history_text.tag_configure(tag,foreground=color)
-    history_text.tag_configure('date',font=('Segoe UI',10,'bold'))
+    from gismt_history_table import HistoryTable
+    history_table = HistoryTable(history_panel)
+    history_table.pack(fill='both',expand=True,padx=4,pady=(0,3))
     def show_history_message(message):
-        history_text.configure(state='normal')
-        history_text.delete('1.0','end')
-        history_text.insert('end',message)
-        history_text.configure(state='disabled')
+        history_table.show_message(message)
     show_history_message('Добавьте КИЗ или КИТУ и нажмите «Проверить коды».')
     mode = 'status'
     visible = 'status'
@@ -313,6 +310,15 @@ def build_gismt_panel(parent):
             widget.pack_forget()
         {'status':chart,'log':log,'history':history_panel}[view].pack(fill='both',expand=True)
         visible = view
+        panes.paneconfigure(lower,minsize=190 if view=='history' else 115)
+        if view=='history':
+            # Leave room for table headings and rows without losing resizable sash.
+            def fit_table():
+                if visible=='history' and panes.winfo_ismapped() and lower.winfo_height()<235:
+                    x,y=panes.sash_coord(0)
+                    available=panes.winfo_height()
+                    panes.sash_place(0,x,max(82,available-285))
+            panes.after_idle(fit_table)
         toggle.configure(text='Вернуться' if view == 'log' else 'Журнал')
 
     def switch_mode(view):
@@ -562,13 +568,13 @@ def build_gismt_panel(parent):
         if not code:
             show_history_message('В проверке нет КИЗ. История КИТУ здесь не отображается.')
             return
-        from gismt_history import load_history, history_rows
+        from gismt_history import load_history_view
         from gismt_bridge import RequestError
         auth = session
 
         def operation():
             try:
-                return load_history(TrueApiReader(auth), report, code), ''
+                return load_history_view(TrueApiReader(auth), report, code), ''
             except RequestError as exc:
                 return [], 'Нет доступа к истории данного КИЗ.' if exc.status == 403 else f'История недоступна (HTTP {exc.status}).'
             except (ValueError, KeyError, TypeError):
@@ -579,28 +585,13 @@ def build_gismt_panel(parent):
                 auth.http.close()
 
         def completed(value):
-            events, error = value
-            history_text.configure(state='normal')
-            history_text.delete('1.0','end')
-            if error or not events:
-                history_text.insert('end',error or 'Доступных событий нет. Это не означает, что движения не было.', 'warn')
+            rows, error = value
+            if error or not rows:
+                history_table.show_message(error or 'Доступных событий нет. Это не означает, что движения не было.')
             else:
-                history_text.insert('end','Доступные события ГИС МТ (не обязательно полная история)\n\n')
-                for stamp, state, operation, owner, number, doc_id, color in history_rows(report, code, events):
-                    history_text.insert('end','● '+stamp+'\n','date')
-                    history_text.insert('end',state+'\n',color)
-                    if operation:
-                        history_text.insert('end','Тип оборота: '+operation+'\n')
-                    if owner:
-                        history_text.insert('end','Владелец по событию: '+owner+'\n')
-                    if number:
-                        history_text.insert('end','УПД № '+number+'\n')
-                    if doc_id:
-                        history_text.insert('end','ID документа: '+doc_id+'\n')
-                    history_text.insert('end','\n')
-            history_text.configure(state='disabled')
+                history_table.show_rows(rows)
             bar.configure(value=100)
-            status.set(error or f'Доступных событий: {len(events)}. Статусы и Excel сохранены.')
+            status.set(error or f'Доступных событий: {len(rows)}. Статусы и Excel сохранены.')
         show_history_message('Запрашиваю доступную историю КИЗ…')
         status.set('История движения КИЗ…')
         execute(operation,completed,'Не удалось получить историю КИЗ.')

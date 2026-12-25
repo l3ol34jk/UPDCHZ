@@ -23,6 +23,8 @@ class Shipment:
     inn: str
     correction: str = ''
     doc_id: str = ''
+    seller: str = ''
+    seller_inn: str = ''
 
 
 @dataclass(frozen=True)
@@ -152,7 +154,8 @@ class ShipmentLookup:
             buyer = body['buyerInfo']
             shipment = Shipment(_str(body['upd']), _date(body['updDate']),
                                 _str(buyer.get('name')), _str(buyer['inn']),
-                                _str(body.get('updFix')) if kind == FIX else '', key)
+                                _str(body.get('updFix')) if kind == FIX else '', key,
+                                _str(body['sellerInfo'].get('name')), _str(body['sellerInfo']['inn']))
             if not shipment.number or not shipment.date or not re.fullmatch(r'[0-9]{10}(?:[0-9]{2})?', shipment.inn):
                 raise ValueError('Недостаточно реквизитов УПД')
             identity = (kind, doc['status'], shipment)
