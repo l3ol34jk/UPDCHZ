@@ -37,6 +37,8 @@ def save_result_xlsx(report, path, environment='', inn=''):
     else:
         from gismt_outline import add_outline
         add_outline(book, report, _text, inn)
+    from gismt_sources import add_source_sheets
+    add_source_sheets(book, report, _text, inn)
     book.save(path)
 
 
@@ -47,11 +49,13 @@ import tempfile
 
 
 def report_name(report=None):
-    if getattr(report, 'shipments_enabled', False):
-        from report_names import excel_filename, shipment_groups
-        return excel_filename((s.number, s.buyer, s.inn)
-                              for s in shipment_groups(report).values())
-    return datetime.now().strftime('gwirio %d.%m.%Y.xlsx')
+    from report_names import checked_filename, shipment_groups
+    source = [g for g in getattr(report, 'source_groups', ()) if g.get('label') != 'Без УПД']
+    if source:
+        return checked_filename((g.get('number') or g.get('label'), g.get('name'), g.get('inn'))
+                                for g in source)
+    return checked_filename((s.number, s.buyer, s.inn)
+                            for s in shipment_groups(report).values()) if report else checked_filename(())
 
 
 def clipboard(widget):
@@ -258,17 +262,37 @@ def build_gismt_panel(parent):
     chart = tk.Canvas(lower,height=150,background='white',highlightthickness=1,
                       highlightbackground='#BBCBC0')
     chart.pack(fill='both',expand=True)
-    totals = [0]*5
+    history_panel = ttk.Frame(lower)
+    chooser = ttk.Frame(history_panel)
+    chooser.pack(fill='x', padx=4, pady=3)
+    ttk.Label(chooser,text='КИЗ').pack(side='left',padx=4)
+    history_combo = ttk.Combobox(chooser, state='readonly', width=25)
+    history_combo.pack(side='left',fill='x',expand=True)
+    history_text = ScrolledText(history_panel, height=4, width=70,wrap='word',state='disabled',
+                                font=('Segoe UI',10))
+    history_text.pack(fill='both',expand=True)
+    for tag,color in [('ok','#10743C'),('warn','#986000'),('bad','#B42318')]:
+        history_text.tag_configure(tag,foreground=color)
+    history_text.tag_configure('date',font=('Segoe UI',10,'bold'))
+    def show_history_message(message):
+        history_text.configure(state='normal')
+        history_text.delete('1.0','end')
+        history_text.insert('end',message)
+        history_text.configure(state='disabled')
+    show_history_message('Добавьте КИЗ или КИТУ и нажмите «Проверить коды».')
+    mode = 'status'
+    visible = 'status'
+    totals = [0]*8
     def paint(event=None):
         w,h = chart.winfo_width(),chart.winfo_height()
         chart.delete('all')
         if w<100 or h<50:
             return
-        marks,packs,good,warn,bad = totals
+        marks,packs,good,warn,bad,pg,pw,pb = totals
         colors = ['#119E52','#F6B912','#E6433F']
         chart.create_text(15,16,text=f'КИЗ   {marks}       КИТУ   {packs}',anchor='w',
                           font=('Segoe UI',13,'bold'),fill='#13291E')
-        chart.create_text(w-16,16,text='Статусы КИЗ',anchor='e',fill='#506258')
+        chart.create_text(w-16,16,text='КИЗ  |  КИТУ',anchor='e',fill='#506258')
         chart.create_rectangle(16,33,w-16,43,fill='#E7EEE9',outline='')
         x = 16
         for i,(name,count,color) in enumerate(zip(('В обороте','Прочие / не подтверждены','Выбыли / ошибки'),(good,warn,bad),colors)):
@@ -279,25 +303,42 @@ def build_gismt_panel(parent):
             y=46+(h-46)*(i+.5)/3
             chart.create_rectangle(16,y-5,26,y+5,fill=color,outline='')
             chart.create_text(37,y,text=name,anchor='w',font=('Segoe UI',10))
-            chart.create_text(w-16,y,text=str(count),anchor='e',font=('Segoe UI',11,'bold'))
+            chart.create_text(w-16,y,text=f'{count}  |  {(pg,pw,pb)[i]}',anchor='e',font=('Segoe UI',11,'bold'))
             if count:
                 chart.create_rectangle(w*.51,y-3,w*.51+max(2,(w*.49-90)*count/max(1,marks)),y+3,fill=color,outline='')
     chart.bind('<Configure>',paint)
+    def show_panel(view):
+        nonlocal visible
+        for widget in (chart, log, history_panel):
+            widget.pack_forget()
+        {'status':chart,'log':log,'history':history_panel}[view].pack(fill='both',expand=True)
+        visible = view
+        toggle.configure(text='Вернуться' if view == 'log' else 'Журнал')
+
+    def switch_mode(view):
+        nonlocal mode
+        mode = view
+        show_panel(view)
+        status_mode.configure(style='Green.TButton' if view == 'status' else 'TButton')
+        history_mode.configure(style='Green.TButton' if view == 'history' else 'TButton')
+        if view == 'history' and cached is not None:
+            fetch_selected_history()
+
     def toggle_log():
-        if chart.winfo_manager():
-            chart.pack_forget()
-            log.pack(fill='both',expand=True)
-            toggle.configure(text='Статистика')
-        else:
-            log.pack_forget()
-            chart.pack(fill='both',expand=True)
-            toggle.configure(text='Журнал')
+        show_panel(mode if visible == 'log' else 'log')
     toggle=ttk.Button(tools,text='Журнал',command=toggle_log)
     toggle.pack(side='right')
     hint=ttk.Label(tools,textvariable=saved_label,foreground='#326A49')
     hint.pack(side='right',padx=6)
     bar=ttk.Progressbar(panel,maximum=100)
-    bar.grid(row=5,column=0,columnspan=3,sticky='ew')
+    modes = ttk.Frame(panel)
+    full(modes,5)
+    status_mode = ttk.Button(modes,text='Статусы КИЗ / КИТУ',command=lambda:switch_mode('status'))
+    status_mode.pack(side='left',fill='x',expand=True,padx=3)
+    history_mode = ttk.Button(modes,text='История движения КИЗ',command=lambda:switch_mode('history'))
+    history_mode.pack(side='left',fill='x',expand=True,padx=3)
+    status_mode.configure(style='Green.TButton')
+    bar.grid(row=6,column=0,columnspan=3,sticky='ew')
     session = None
     def drop_session(*args):
         nonlocal session
@@ -325,6 +366,7 @@ def build_gismt_panel(parent):
     certs, tasks = [], Queue()
     busy = False
     cached = None
+    sources = []
 
     for tag, color in [('ok','#10743C'),('warn','#986000'),('bad','#B42318')]:
         log.tag_configure(tag,foreground=color)
@@ -332,7 +374,7 @@ def build_gismt_panel(parent):
 
     def write(msg, tag='bad'):
 
-        if not isinstance(msg,list) and tag in ('bad','warn') and not cached and chart.winfo_manager():
+        if not isinstance(msg,list) and tag in ('bad','warn') and not cached and visible == 'status':
             toggle_log()
         log.configure(state='normal')
         if isinstance(msg,list):
@@ -405,8 +447,18 @@ def build_gismt_panel(parent):
             try:
                 codes, errors, repeats = parse(cells(path, upd_only=upd_only))
                 if codes:
+                    from gismt_sources import read_sources
+                    imported = read_sources(path)
                     if upd_only:
+                        sources.clear()
                         entry.delete('1.0','end')
+                    existing = {g.get('source_id'):g for g in sources}
+                    for group in imported:
+                        previous = existing.get(group.get('source_id'))
+                        if previous is not None:
+                            previous['codes'].update(group['codes'])
+                        else:
+                            sources.append(group)
                     entry.insert('end', ('\n' if entry.get('1.0','end-1c').strip() else '')+'\n'.join(codes))
                 write(f'{Path(path).name}: добавлено {len(codes)}, повторов {repeats}, пропущено {len(errors)}', 'warn' if errors or repeats else 'ok')
                 if errors:
@@ -419,7 +471,10 @@ def build_gismt_panel(parent):
         nonlocal cached
         if cached is not None:
             cached = None
-            totals[:] = [0]*5
+            history_combo.set('')
+            history_combo['values'] = ()
+            show_history_message('Данные изменились. Проверьте коды заново.')
+            totals[:] = [0]*8
             paint()
             bar.configure(value=0)
             export_button.configure(state='disabled')
@@ -428,6 +483,11 @@ def build_gismt_panel(parent):
     def changed(event):
         if entry.edit_modified():
             entry.edit_modified(False)
+            from gismt_sources import active_sources
+            # Keep associations only for codes still present after editing.
+            if sources:
+                codes = parse([entry.get('1.0','end-1c')])[0]
+                sources[:] = active_sources(sources, codes)
             invalidate()
 
     def set_busy(active):
@@ -437,18 +497,19 @@ def build_gismt_panel(parent):
             stop_button.pack_forget()
             lookup_hint.pack(side='left',padx=6)
         state = 'disabled' if active else 'normal'
-        for widget in (run,find,inn,entry,shipment_box,*[w for w in tools.winfo_children() if isinstance(w,ttk.Button)]):
+        for widget in (run,find,inn,entry,shipment_box,status_mode,history_mode,*[w for w in tools.winfo_children() if isinstance(w,ttk.Button)]):
             widget.configure(state=state)
         combo.configure(state='disabled' if active else 'readonly')
+        history_combo.configure(state='disabled' if active else 'readonly')
         export_button.configure(state='normal' if cached is not None and not active else 'disabled')
 
-    def check_worker(auth,codes,errors,search):
+    def check_worker(auth,codes,errors,search,source_snapshot):
         try:
             auth.token()
             reader = TrueApiReader(auth)
             def progress(msg):
                 tasks.put(('progress',msg))
-            report = check_batch(reader,codes,progress)
+            report = check_batch(reader,codes,progress,sources=source_snapshot)
             if search:
                 from gismt_shipments import lookup_shipments
                 tasks.put(('shipments',None))
@@ -493,6 +554,59 @@ def build_gismt_panel(parent):
                 win.after(120,poll)
         poll()
 
+    def fetch_selected_history(event=None):
+        if busy or cached is None or session is None:
+            return
+        report, _ = cached
+        code = history_combo.get()
+        if not code:
+            show_history_message('В проверке нет КИЗ. История КИТУ здесь не отображается.')
+            return
+        from gismt_history import load_history, history_rows
+        from gismt_bridge import RequestError
+        auth = session
+
+        def operation():
+            try:
+                return load_history(TrueApiReader(auth), report, code), ''
+            except RequestError as exc:
+                return [], 'Нет доступа к истории данного КИЗ.' if exc.status == 403 else f'История недоступна (HTTP {exc.status}).'
+            except (ValueError, KeyError, TypeError):
+                return [], 'Получен некорректный ответ истории ГИС МТ.'
+            except Exception:
+                return [], 'Не удалось получить историю. Повторите проверку позже.'
+            finally:
+                auth.http.close()
+
+        def completed(value):
+            events, error = value
+            history_text.configure(state='normal')
+            history_text.delete('1.0','end')
+            if error or not events:
+                history_text.insert('end',error or 'Доступных событий нет. Это не означает, что движения не было.', 'warn')
+            else:
+                history_text.insert('end','Доступные события ГИС МТ (не обязательно полная история)\n\n')
+                for stamp, state, operation, owner, number, doc_id, color in history_rows(report, code, events):
+                    history_text.insert('end','● '+stamp+'\n','date')
+                    history_text.insert('end',state+'\n',color)
+                    if operation:
+                        history_text.insert('end','Тип оборота: '+operation+'\n')
+                    if owner:
+                        history_text.insert('end','Владелец по событию: '+owner+'\n')
+                    if number:
+                        history_text.insert('end','УПД № '+number+'\n')
+                    if doc_id:
+                        history_text.insert('end','ID документа: '+doc_id+'\n')
+                    history_text.insert('end','\n')
+            history_text.configure(state='disabled')
+            bar.configure(value=100)
+            status.set(error or f'Доступных событий: {len(events)}. Статусы и Excel сохранены.')
+        show_history_message('Запрашиваю доступную историю КИЗ…')
+        status.set('История движения КИЗ…')
+        execute(operation,completed,'Не удалось получить историю КИЗ.')
+
+    history_combo.bind('<<ComboboxSelected>>',fetch_selected_history)
+
     def export_checked():
         if busy or cached is None:
             return
@@ -515,6 +629,10 @@ def build_gismt_panel(parent):
         nonlocal session
         if busy:
             return
+        if mode == 'history' and cached is not None:
+            show_panel('history')
+            fetch_selected_history()
+            return
         try:
             if combo.current()<0:
                 raise ValueError('Выберите сертификат УКЭП.')
@@ -533,6 +651,8 @@ def build_gismt_panel(parent):
         if errors and not messagebox.askyesno('Проверка КМ',
                 '\n'.join(errors[:3])+f'\nПропустить {len(errors)} и проверить {len(codes)}?',parent=win):
             return
+        from gismt_sources import active_sources
+        source_snapshot = active_sources(sources, codes)
         invalidate()
         entry.edit_modified(False)
         bar.configure(value=0)
@@ -549,9 +669,15 @@ def build_gismt_panel(parent):
             from gismt_outline import tone
             from collections import Counter
             counts=Counter(tone(m['status']) for m in report.marks)
-            totals[:] = [len(report.marks),len(report.packages),counts['ok'],counts['warn'],counts['bad']]
-            if not chart.winfo_manager():
-                toggle_log()
+            packing=Counter(tone(p['status']) for p in report.packages)
+            totals[:] = [len(report.marks),len(report.packages),counts['ok'],counts['warn'],counts['bad'],packing['ok'],packing['warn'],packing['bad']]
+            history_combo['values'] = [m['km'] for m in report.marks]
+            if report.marks:
+                history_combo.current(0)
+            else:
+                history_combo.set('')
+            show_history_message('Выберите КИЗ для просмотра истории.' if report.marks else 'В проверке нет КИЗ.')
+            show_panel(mode)
             paint()
             bar.configure(value=100)
             seconds=max(report.elapsed,.001)
@@ -564,7 +690,9 @@ def build_gismt_panel(parent):
                 write(warning,'warn')
             if len(report.warnings)>30:
                 write('Показаны первые 30 предупреждений.','warn')
-        execute(lambda: check_worker(auth,codes,errors,search),completed,
+            if mode == 'history':
+                win.after_idle(fetch_selected_history)
+        execute(lambda: check_worker(auth,codes,errors,search,source_snapshot),completed,
                 'Проверка прервана. Подробности в журнале.')
 
     def load_upd(path):
@@ -578,8 +706,12 @@ def build_gismt_panel(parent):
 
     find = ttk.Button(fields,text='Найти УКЭП',command=refresh)
     find.grid(row=0,column=4,padx=4)
+    def clear_codes():
+        sources.clear()
+        entry.delete('1.0','end')
+        invalidate()
     for name,cmd in [('Добавить Excel / TXT',add_files),
-                     ('Очистить',lambda:entry.delete('1.0','end'))]:
+                     ('Очистить',clear_codes)]:
         ttk.Button(tools,text=name,command=cmd).pack(side='left',padx=3)
     run = ttk.Button(actions,text='Проверить коды',style='Green.TButton',command=start)
     run.pack(side='left',padx=3,ipady=2,fill='x',expand=True)

@@ -44,3 +44,23 @@ def shipment_groups(report):
 
 def shipment_key(ship):
     return ship.doc_id or (ship.number, ship.date, ship.inn, ship.correction)
+
+
+
+def checked_filename(documents):
+    """Suggested name of the checked report, distinct from primary extraction."""
+    docs = list(documents)
+    today = date.today().strftime('%d.%m.%Y')
+    if not docs:
+        base = 'Проверка КМ'
+    elif len(docs) == 1:
+        base = _safe(docs[0][0]) or 'УПД'
+    else:
+        raw = excel_filename(docs).removesuffix('.xlsx')
+        if raw == 'Несколько контрагентов ' + today:
+            base = 'Несколько контрагентов'
+        elif raw == 'УПД ' + today:
+            base = 'Несколько УПД'
+        else:
+            base = raw
+    return base + ' от ' + today + '.xlsx'

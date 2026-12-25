@@ -369,7 +369,7 @@ def archive_rows(parts, label, numbers, counts, warn, parties, our_inn):
         yield pack, unit
 
 
-def scan(db, paths, folder, warn, progress, documents, our_inn):
+def scan(db, paths, folder, warn, progress, documents, our_inn, metadata=None):
     """Строки хранятся во временной базе до окраски обоих листов каждой пары."""
     db.execute("""CREATE TABLE data(
         doc INTEGER, seq INTEGER, pack TEXT, unit TEXT,
@@ -395,6 +395,12 @@ def scan(db, paths, folder, warn, progress, documents, our_inn):
                 labels[doc] = label
                 numbers[doc] = number_or_name(label, ids)
                 documents.extend((n or numbers[doc], name, inn) for n, name, inn in parties)
+                if metadata is not None:
+                    # Do not present an archive containing multiple title documents as a single UPD.
+                    number = next(iter(ids)) if len(ids) == 1 else ''
+                    identities = {(name, inn) for _, name, inn in parties}
+                    name, inn = next(iter(identities)) if len(identities) == 1 else ('', '')
+                    metadata[doc] = dict(key=str(doc), number=number, label=label, name=name, inn=inn)
             else:
                 warn(label, "КИЗ и КИТУ для выгрузки не найдены.")
         except READ_ERRORS as error:
@@ -602,7 +608,8 @@ def export(folder, output=None, warn=warn, selected=None, progress=None, on_save
     with tempfile.TemporaryDirectory(prefix="UPDCHZ_") as d, closing(
             sqlite3.connect(str(Path(d)/"codes.sqlite"))) as db:
         documents = []
-        labels, numbers, removed = scan(db, paths, folder, report_error, progress, documents, our_inn)
+        metadata = {}
+        labels, numbers, removed = scan(db, paths, folder, report_error, progress, documents, our_inn, metadata)
         documents_count = len(labels)
         if not labels:
             return f"Найдено файлов: {len(paths)}. Коды маркировки не найдены. Отчёт не создан."
@@ -619,6 +626,8 @@ def export(folder, output=None, warn=warn, selected=None, progress=None, on_save
                 used.add(title.casefold())
                 reports.append(book.create_sheet(title))
         titles, count, packages, units = write_data(db, book, labels, used, progress)
+        from gismt_sources import attach_sources
+        attach_sources(book, titles, metadata)
         if reports:
             write_report(db, reports, numbers, titles, totals, removed, len(messages), progress)
         book.active = 0
@@ -659,13 +668,13 @@ def export(folder, output=None, warn=warn, selected=None, progress=None, on_save
 
 
 def setup_windows(root):
-    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.2.exe."""
+    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.3.exe."""
     import base64
     import subprocess
 
     folder = Path(os.environ["LOCALAPPDATA"]) / "UPDCHZ"
     folder.mkdir(parents=True, exist_ok=True)
-    icon = folder / "UPDCHZ_v2.2.ico"
+    icon = folder / "UPDCHZ_v2.3.ico"
     data = base64.b64decode(ICON_DATA)
     if not icon.exists() or icon.read_bytes() != data:
         icon.write_bytes(data)
@@ -673,7 +682,7 @@ def setup_windows(root):
     root.iconbitmap(default=str(icon))
 
     script = APP_PATH
-    marker = folder / "shortcut_v2.2.txt"
+    marker = folder / "shortcut_v2.3.txt"
     if marker.is_file() and marker.read_text(encoding="utf-8") == str(script):
         return
     env = dict(os.environ, UPD_SCRIPT=str(script), UPD_ICON=str(icon),
@@ -682,17 +691,17 @@ def setup_windows(root):
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$link = Join-Path $desktop 'UPDCHZ 2.2.lnk'
+$link = Join-Path $desktop 'UPDCHZ 2.3.lnk'
 $shortcut = $shell.CreateShortcut($link)
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.2.ico*')) {
+if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.3.ico*')) {
     $index = 2
     do {
-        $link = Join-Path $desktop ("UPDCHZ 2.2 ({0}).lnk" -f $index)
+        $link = Join-Path $desktop ("UPDCHZ 2.3 ({0}).lnk" -f $index)
         $index++
     } while (Test-Path -LiteralPath $link)
     $shortcut = $shell.CreateShortcut($link)
 }
-$shortcut.Description = 'UPDCHZ 2.2'
+$shortcut.Description = 'UPDCHZ 2.3'
 $shortcut.TargetPath = $env:UPD_SCRIPT
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $env:UPD_DIR
@@ -716,7 +725,7 @@ def window():
 
     if os.name == "nt":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.2")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.3")
     root = tk.Tk()
     font = ("Segoe UI", 10)
     style = ttk.Style(root)
@@ -736,10 +745,10 @@ def window():
             setup_windows(root)
         except (OSError, KeyError, subprocess.SubprocessError, tk.TclError) as error:
             messagebox.showwarning("Оформление УПД",
-                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.2.exe.\n"
+                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.3.exe.\n"
                 + (str(error) if isinstance(error, (OSError, tk.TclError)) else type(error).__name__),
                 parent=root)
-    root.title("UPDCHZ 2.2 · УПД и проверка КМ")
+    root.title("UPDCHZ 2.3 · УПД и проверка КМ")
     root.minsize(650, 575)
     root.geometry(f"{min(830,root.winfo_screenwidth()-30)}x{min(830,root.winfo_screenheight()-90)}")
     panel = ttk.Frame(root, padding=10)

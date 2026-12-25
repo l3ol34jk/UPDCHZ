@@ -16,10 +16,12 @@ class Panel(unittest.TestCase):
         from test_gismt_bridge import KI1, item, make_reader, Resp
         reader, http = make_reader({KI1:item(KI1)})
         gate = Event()
+        history_calls = []
         old = http.post
         http.close = lambda: None
         def post(url, **kwargs):
             if url.endswith('/history'):
+                history_calls.append(kwargs['params']['cis'])
                 if not gate.wait(8):
                     raise TimeoutError('No UI response')
                 return Resp([])
@@ -73,5 +75,12 @@ class Panel(unittest.TestCase):
             self.assertEqual(wb.active['A3'].value, KI1)
             self.assertEqual(wb.active['F3'].value, 'Не найден')
             wb.close()
+            widgets['История движения КИЗ'].invoke()
+            until(lambda:not busy())
+            self.assertEqual(history_calls, [KI1])
+            texts = [w.get('1.0','end') for w in items if isinstance(w,tk.Text)]
+            self.assertTrue(any('Доступных событий нет' in t for t in texts))
+            self.assertTrue(save.instate(['!disabled']))
+            widgets['Статусы КИЗ / КИТУ'].invoke()
             option.invoke()
             self.assertTrue(save.instate(['disabled']))

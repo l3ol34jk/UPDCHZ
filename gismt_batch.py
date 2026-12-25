@@ -46,15 +46,20 @@ def cells(path, upd_only=False):
                         continue
                     yield from headers
                 is_upd = first[:2] == ('ИдентТрансУпак','КИЗ')
+                if sheet.title.startswith('Проверка дублей') and not is_upd:
+                    continue
                 if upd_only and not is_upd:
                     continue
                 if first[:2] == ('Статус','CIS') or first == ('Статус',None,None,None) or (first and str(first[0]).startswith('Проверка КМ   •')):
                     second = next(rows, ())
                     if first[:2] == ('Статус','CIS') or second[:2] == ('Статус','CIS'):
                         if first[:2] == ('Статус','CIS') and len(second)>1:
-                            yield second[1]
+                            if second[1] and second[1] not in seen and not upd_only:
+                                seen.add(second[1])
+                                yield second[1]
                         for row in rows:
-                            if len(row)>1:
+                            if len(row)>1 and row[1] and row[1] not in seen and not upd_only:
+                                seen.add(row[1])
                                 yield row[1]
                         continue
                     yield from second
@@ -91,7 +96,7 @@ def parse(values):
     return list(codes), errors, repeats
 
 
-def check_batch(reader, codes, progress=lambda message: None):
+def check_batch(reader, codes, progress=lambda message: None, sources=()):
     result = HierarchyResult(codes[0] if len(codes)==1 else f'Всего кодов: {len(codes)}')
     import time
     from gismt_bridge import GisMtError
@@ -134,15 +139,37 @@ def check_batch(reader, codes, progress=lambda message: None):
         advance(0)
         reader.read(leaves,advance)
     marks, packages = {}, {}
+    from gismt_sources import active_sources
+    groups = active_sources(sources, codes)
+    memberships = {}
+    for group in groups:
+        group.update(marks={}, packages={})
+        for code in group['codes']:
+            memberships.setdefault(code, []).append(group)
+    if groups:
+        unassigned = set(codes) - memberships.keys()
+        if unassigned:
+            other = dict(number='', name='', inn='', label='Без УПД', codes=unassigned, marks={}, packages={})
+            groups.append(other)
+            for code in unassigned:
+                memberships[code] = [other]
+    def include(code, kind, key, item):
+        for group in memberships.get(code, ()):
+            records = group[kind]
+            old = records.get(key)
+            if not old or len(item['path']) > len(old['path']):
+                records[key] = item
     for code in codes:
         if code.startswith('00'):
 
             part = reader.expand_sscc(code)
             for item in part.packages:
+                include(code, 'packages', item['sscc'], item)
                 old = packages.get(item['sscc'])
                 if not old or len(item['path']) > len(old['path']):
                     packages[item['sscc']] = item
             for mark in part.marks:
+                include(code, 'marks', mark['km'], mark)
                 if mark['km'] in marks and marks[mark['km']]['parent_sscc'] != mark['parent_sscc']:
                     result.warnings.append('Разные упаковки для ' + mark['km'])
                 old = marks.get(mark['km'])
@@ -154,6 +181,10 @@ def check_batch(reader, codes, progress=lambda message: None):
             part = reader.check_code(code)
             marks[code] = part.marks[0]
             result.warnings.extend(f'{code}: {warning}' for warning in part.warnings)
+        if code.startswith('01'):
+            for group in memberships.get(code, ()):
+                group['marks'].setdefault(code, marks[code])
+    result.source_groups = groups
     result.marks = list(marks.values())
     result.packages = list(packages.values())
     names = {}

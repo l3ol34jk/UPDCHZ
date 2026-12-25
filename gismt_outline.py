@@ -12,8 +12,8 @@ def tone(status):
     return 'warn'
 
 
-def add_outline(book, report, text_cell, inn):
-    ws = book.create_sheet('Статусы', 0)
+def add_outline(book, report, text_cell, inn, sheet_name='Статусы', caption=''):
+    ws = book.create_sheet(sheet_name)
     book.active = 0
     ws.sheet_properties.outlinePr.summaryBelow = False
     ws.sheet_properties.outlinePr.showOutlineSymbols = True
@@ -26,7 +26,8 @@ def add_outline(book, report, text_cell, inn):
         ws.column_dimensions[get_column_letter(i)].width = width
     ws.freeze_panes = 'B3'
     ws.merge_cells('A1:E1')
-    ws['A1'] = 'Проверка КМ   •   ' + str(getattr(report,'checked_at','ГИС МТ'))
+    ws['A1'] = 'Проверка КМ   •   ' + (caption + '   •   ' if caption else '') + str(getattr(report,'checked_at','ГИС МТ'))
+    ws['A1'].data_type = 's'
     ws.row_dimensions[1].height = 23
     ws['A1'].font = Font(name='Calibri',size=13,bold=True,color='10492C')
     ws.append(['Статус','CIS','Артикул КМ','Наименование товара','Наименование владельца'])

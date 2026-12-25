@@ -296,7 +296,7 @@ class MixedCodes(unittest.TestCase):
         result = check_batch(reader,[KI1,BOX,KI3])
         self.assertEqual(len(result.marks),3)
         self.assertEqual(http.read_payload,[KI2])
-        self.assertRegex(report_name(),r'^gwirio \d\d\.\d\d\.\d{4}\.xlsx$')
+        self.assertRegex(report_name(),r'^Проверка КМ от \d\d\.\d\d\.\d{4}\.xlsx$')
         buf = BytesIO()
         save_result_xlsx(result,buf)
         wb = load_workbook(buf)

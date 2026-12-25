@@ -1,4 +1,5 @@
 """Read-only shipment tracing. True API sections 5.2, 5.4 and 6.3."""
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -67,12 +68,13 @@ def _str(value):
 
 
 class ShipmentLookup:
-    def __init__(self, reader, cancelled):
+    def __init__(self, reader, cancelled, history_cache=None):
         self.reader = reader
         self.cancelled = cancelled
         self.base = reader.auth.base_url
         self.inn = reader.auth.inn
         self.stop = ''
+        self.history_cache = history_cache if history_cache is not None else OrderedDict()
         # Scope caches to this check, never to the session, user or disk.
         self.document = lru_cache(maxsize=128)(self._document)
         self.history = lru_cache(maxsize=1024)(self._history)
@@ -94,6 +96,9 @@ class ShipmentLookup:
             raise
 
     def _history(self, code):
+        if code in self.history_cache:
+            self.history_cache.move_to_end(code)
+            return self.history_cache[code]
         data = self.request('/api/v3/true-api/cises/history',
                             params={'cis': code}, missing_ok=True)
         result = []
@@ -101,6 +106,9 @@ class ShipmentLookup:
             if _code(event.get('cis')) != code:
                 raise ValueError('Некорректный код события')
             result.append(event)
+        self.history_cache[code] = result
+        while len(self.history_cache) > 1024:
+            self.history_cache.popitem(last=False)
         return result
 
     def _links(self, code):
@@ -271,7 +279,8 @@ class ShipmentLookup:
 
 def lookup_shipments(reader, report, progress, cancelled=lambda: False):
     start = time.monotonic()
-    lookup = ShipmentLookup(reader, cancelled)
+    report.history_cache = OrderedDict()
+    lookup = ShipmentLookup(reader, cancelled, report.history_cache)
     report.shipments_enabled = True
     count, partial = 0, 0
     size = len(report.marks)

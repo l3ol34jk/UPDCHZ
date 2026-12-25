@@ -42,7 +42,7 @@ class Tabs(unittest.TestCase):
 
     def test_one(self):
         wb = self.save()
-        self.assertEqual(self.target.name,'00001.xlsx')
+        self.assertEqual(self.target.name,date.today().strftime('00001 от %d.%m.%Y.xlsx'))
         self.assertEqual(wb.sheetnames,['Проверка КМ','00001'])
         self.assertEqual(wb.active['F3'].hyperlink.location,"'00001'!A1")
         self.assertEqual(wb['00001']['A1'].hyperlink.location,"'Проверка КМ'!A1")
@@ -53,7 +53,7 @@ class Tabs(unittest.TestCase):
         self.report.marks[2]['shipments'] = []
         self.report.marks[2]['shipment_notes'] = ['Нет доступа']
         wb = self.save()
-        self.assertEqual(self.target.name,'ООО «Демо».xlsx')
+        self.assertEqual(self.target.name,date.today().strftime('ООО «Демо» от %d.%m.%Y.xlsx'))
         self.assertEqual(wb.sheetnames,['Проверка КМ','00001','00002','Без УПД'])
         self.assertEqual([x.value for x in wb['00001']['A'][2:]],[KI1,KI2])
         self.assertEqual([x.value for x in wb['00002']['A'][2:]],[KI1])
@@ -85,7 +85,7 @@ class Tabs(unittest.TestCase):
             mark['shipments']=[]
         wb=self.save()
         self.assertEqual(wb.sheetnames,['Проверка КМ','Без УПД'])
-        self.assertEqual(self.target.name,date.today().strftime('gwirio %d.%m.%Y.xlsx'))
+        self.assertEqual(self.target.name,date.today().strftime('Проверка КМ от %d.%m.%Y.xlsx'))
 
     def xml(self, number):
         return (f'<Файл><Документ><СвСчФакт НомерСчФ="{number}">'
