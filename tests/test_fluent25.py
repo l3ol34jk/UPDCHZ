@@ -124,6 +124,7 @@ class Fluent25(unittest.TestCase):
                     buttons['История движения КИЗ'].invoke()
                     table=next(w for w in items if isinstance(w,HistoryTable))
                     until(lambda:len(table.rows)==4)
+                    until(lambda:len(table.row_bounds)==4)
                     root.update_idletasks()
                     test.assertEqual([r.number for r in table.rows],['—','—','001234','005678'])
                     test.assertEqual(buttons['История движения КИЗ'].cget('style'),'Selected.Tab.TButton')
@@ -155,6 +156,19 @@ class Fluent25(unittest.TestCase):
                     root.update()
                     test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Selected.Tab.TButton')
                     test.assertTrue(buttons['Сохранить в Excel'].instate(['!disabled']))
+                    from status_panel import StatusPanel
+                    status_panel=next(w for w in items if isinstance(w,StatusPanel))
+                    until(lambda:status_panel.winfo_height()>=status_panel.winfo_reqheight())
+                    test.assertEqual(paned.cget('opaqueresize'),0)
+                    # Try to squeeze the status panel below its minimum.
+                    x,y=paned.sash_coord(0)
+                    paned.sash_place(0,x,paned.winfo_height()-5)
+                    root.update()
+                    for first,second in zip(status_panel.names,status_panel.names[1:]):
+                        test.assertLessEqual(first.winfo_rooty()+first.winfo_height(),second.winfo_rooty())
+                    for label in status_panel.counts:
+                        test.assertLessEqual(label.winfo_rooty()+label.winfo_height(),
+                                             status_panel.winfo_rooty()+status_panel.winfo_height())
                 finally:
                     root.update_idletasks()
                     root.destroy()

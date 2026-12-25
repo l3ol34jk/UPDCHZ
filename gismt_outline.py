@@ -1,5 +1,7 @@
 """Excel outline with summary rows above their detail, grouped by root status."""
 from collections import defaultdict
+from functools import lru_cache
+import textwrap
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -57,6 +59,12 @@ def add_outline(book, report, text_cell, inn, sheet_name='Статусы', capti
     line = Border(bottom=Side(style='thin',color='CFDCE8'))
     row = 2
     max_level = 0
+    @lru_cache(maxsize=128)
+    def style(bg,fg,bold,depth,col):
+        return (PatternFill('solid',fgColor=bg),
+                Font(name='Calibri',size=11,bold=bold,color=fg),
+                Alignment(vertical='center',indent=depth if col==1 else 0,
+                          wrap_text=col in (1,4,5),shrink_to_fit=col==2))
     def emit(values, level, kind, status=None, owner_mismatch=False):
         nonlocal row, max_level
         row += 1
@@ -66,13 +74,14 @@ def add_outline(book, report, text_cell, inn, sheet_name='Статусы', capti
         dim.outlineLevel = depth
         dim.height = (23,20,17)[kind]
         fill = ('CFEACB','E3F3DF','F5FAF3' if row%2 else 'FFFFFF')[kind]
+        disposition=tone(status)
         for col, value in enumerate(values,1):
             cell = ws.cell(row,col)
             text_cell(cell,value)
             bg = fill
             fg = '10492C' if kind!=2 else '21364B'
-            if tone(status) != 'ok':
-                if tone(status) == 'bad':
+            if disposition != 'ok':
+                if disposition == 'bad':
                     bg,fg = 'FCE0DD','912B24'
                 else:
                     bg,fg = 'FFEDBE','744808'
@@ -80,12 +89,9 @@ def add_outline(book, report, text_cell, inn, sheet_name='Статусы', capti
                 bg,fg = 'FFEDBE','744808'
             if col == 5 and kind and inn and owner_mismatch:
                 bg,fg = 'FCE0DD','912B24'
-            cell.font = Font(name='Calibri',size=11,bold=kind!=2 or col==3,color=fg)
-            cell.fill = PatternFill('solid',fgColor=bg)
+            cell.fill,cell.font,cell.alignment=style(bg,fg,kind!=2 or col==3,min(level,7) if col==1 else 0,col)
             cell.border = line
-            cell.alignment = Alignment(vertical='center', indent=level if col==1 else 0,wrap_text=col in (1,4,5),shrink_to_fit=col==2)
             if value and col in (1,4,5):
-                import textwrap
                 lines = textwrap.wrap(str(value),width={1:max(10,26-level*3),4:48,5:33}[col])
                 dim.height = min(405,max(dim.height,17*len(lines)+4))
 

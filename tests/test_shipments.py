@@ -89,17 +89,17 @@ class Shipments(unittest.TestCase):
             filename = Path(d)/'sheet.xlsx'
             save_result_xlsx(self.report,filename)
             book = load_workbook(filename)
-            self.assertEqual(book.sheetnames,['Проверка КМ','DEMO-1','Без УПД'])
+            self.assertEqual(book.sheetnames,['DEMO-1','Без УПД','КИТУ'])
             s=book.active
-            self.assertEqual(s.auto_filter.ref,'A2:H5')
+            self.assertEqual(s.auto_filter.ref,'A2:H4')
             self.assertEqual(s['F3'].value,'DEMO-1')
             self.assertEqual(s['G3'].value.date().isoformat(),'2026-12-10')
             self.assertEqual(s['H3'].value,'ООО «Демо»')
-            self.assertEqual(s['F5'].value,'Не найден')
+            self.assertEqual(book['Без УПД']['F3'].value,'Не найден')
             self.assertEqual(s['H3'].border.bottom.style,'medium')
             self.assertEqual(s['E3'].border.bottom.style,'medium')
             self.assertEqual(s['E4'].border.bottom.style,'thin')
-            self.assertEqual(s['E5'].border.bottom.style,'thin')
+            self.assertEqual(book['Без УПД']['E3'].border.bottom.style,'thin')
             self.assertEqual(parse(cells(filename)),([KI1,KI2,KI3,BOX],[],0))
             book.close()
 

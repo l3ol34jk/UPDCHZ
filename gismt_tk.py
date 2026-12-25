@@ -31,14 +31,15 @@ def save_result_xlsx(report, path, environment='', inn=''):
     book = Workbook()
     book.remove(book.active)
     book.properties.subject = getattr(report,'checked_at',None) or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    if getattr(report, 'shipments_enabled', False):
+    from gismt_sources import add_source_sheets
+    if getattr(report, 'source_groups', None):
+        add_source_sheets(book, report, _text, inn)
+    elif getattr(report, 'shipments_enabled', False):
         from gismt_shipment_excel import add_shipments
         add_shipments(book, report, _text)
     else:
         from gismt_outline import add_outline
         add_outline(book, report, _text, inn)
-    from gismt_sources import add_source_sheets
-    add_source_sheets(book, report, _text, inn)
     book.save(path)
 
 
@@ -203,9 +204,9 @@ def build_gismt_panel(parent):
         widget.grid(row=row,column=0,columnspan=3,sticky='nsew',pady=3)
     from tkinter.font import Font
     panes = tk.PanedWindow(panel,orient='vertical',sashwidth=8,sashrelief='flat',
-                           showhandle=False,opaqueresize=True,borderwidth=0,background=BASE)
+                           showhandle=False,opaqueresize=False,borderwidth=0,background=BASE)
     full(panes,4)
-    upper = ttk.Frame(panes,style='Card.TFrame',padding=9)
+    upper = ttk.Frame(panes,style='Card.TFrame',padding=6)
     title = ttk.Label(upper,text='Проверка КМ',style='Title.TLabel')
     title.pack(fill='x',pady=(0,5))
     fields = ttk.Frame(upper)
@@ -244,34 +245,53 @@ def build_gismt_panel(parent):
     entry = ScrolledText(editor,height=3,width=45,wrap='none',font=('Consolas',11),
                          padx=6,pady=2,undo=True,background='#FFFFFF',
                          foreground=INK,relief='flat',bd=0,highlightthickness=0)
-    def draw_numbers(*args):
-        if args:
-            entry.vbar.set(*args)
-        numbers.delete('all')
+    number_job = None
+    line_items = []
+    def draw_numbers():
+        nonlocal number_job
+        number_job = None
         index = entry.index('@0,0')
+        n = 0
         while True:
             pos = entry.dlineinfo(index)
             if not pos:
                 break
-            numbers.create_text(33,pos[1]+pos[3]/2,anchor='e',text=index.split('.')[0],
-                                fill=MUTED,font=('Consolas',10))
+            if n == len(line_items):
+                line_items.append(numbers.create_text(33,0,anchor='e',fill=MUTED,font=('Consolas',10)))
+            item = line_items[n]
+            numbers.coords(item,33,pos[1]+pos[3]/2)
+            numbers.itemconfigure(item,text=index.split('.')[0],state='normal')
+            n += 1
             index = entry.index(index+' +1line')
             if entry.compare(index,'>=','end'):
                 break
-    entry.configure(yscrollcommand=draw_numbers)
-    entry.bind('<Configure>',lambda e: entry.after_idle(draw_numbers))
+        for item in line_items[n:]:
+            numbers.itemconfigure(item,state='hidden')
+    def schedule_numbers(*args):
+        nonlocal number_job
+        if args and len(args)==2:
+            entry.vbar.set(*args)
+        if number_job is None:
+            number_job = entry.after(35,draw_numbers)
+    def cancel_numbers(event):
+        if number_job is not None:
+            entry.after_cancel(number_job)
+    entry.configure(yscrollcommand=schedule_numbers)
+    entry.bind('<Configure>',schedule_numbers)
+    entry.bind('<Destroy>',cancel_numbers,add='+')
     entry.pack(fill='both',expand=True)
     clipboard(entry)
     lower_group = ttk.Frame(panes,style='Background.TFrame')
     modes = ttk.Frame(lower_group,style='Background.TFrame')
     modes.pack(fill='x',padx=5,pady=(0,1))
-    lower = ttk.Frame(lower_group,style='Card.TFrame',padding=8)
+    lower = ttk.Frame(lower_group,style='Card.TFrame',padding=6)
     lower.pack(fill='both',expand=True)
     rows = load_log_rows()
     log = ScrolledText(lower,height=rows,width=78,wrap='word',state='disabled',
                        background='#FFFFFF',foreground=INK,relief='flat',bd=0,highlightthickness=0,
                        font=('Segoe UI',10))
-    chart = tk.Canvas(lower,height=150,background=SURFACE,highlightthickness=0)
+    from status_panel import StatusPanel
+    chart = StatusPanel(lower)
     chart.pack(fill='both',expand=True)
     history_panel = ttk.Frame(lower)
     chooser = ttk.Frame(history_panel)
@@ -289,36 +309,14 @@ def build_gismt_panel(parent):
     visible = 'status'
     totals = [0]*8
     def paint(event=None):
-        w,h = chart.winfo_width(),chart.winfo_height()
-        chart.delete('all')
-        if w<100 or h<50:
-            return
-        marks,packs,good,warn,bad,pg,pw,pb = totals
-        colors = ['#119E52','#F6B912','#E6433F']
-        chart.create_text(15,16,text=f'КИЗ   {marks}       КИТУ   {packs}',anchor='w',
-                          font=('Segoe UI',13,'bold'),fill=INK)
-        chart.create_text(w-16,16,text='КИЗ  |  КИТУ',anchor='e',fill=MUTED)
-        chart.create_rectangle(16,33,w-16,43,fill=ROW,outline='')
-        x = 16
-        for i,(name,count,color) in enumerate(zip(('В обороте','Прочие / не подтверждены','Выбыли / ошибки'),(good,warn,bad),colors)):
-            right = x+(w-32)*count/max(1,marks)
-            if count:
-                chart.create_rectangle(x,33,right,43,fill=color,outline='')
-            x=right
-            y=46+(h-46)*(i+.5)/3
-            chart.create_rectangle(16,y-5,26,y+5,fill=color,outline='')
-            chart.create_text(37,y,text=name,anchor='w',font=('Segoe UI',10))
-            chart.create_text(w-16,y,text=f'{count}  |  {(pg,pw,pb)[i]}',anchor='e',font=('Segoe UI',11,'bold'))
-            if count:
-                chart.create_rectangle(w*.51,y-3,w*.51+max(2,(w*.49-90)*count/max(1,marks)),y+3,fill=color,outline='')
-    chart.bind('<Configure>',paint)
+        chart.set_totals(totals)
     def show_panel(view):
         nonlocal visible
-        for widget in (chart, log, history_panel):
-            widget.pack_forget()
-        {'status':chart,'log':log,'history':history_panel}[view].pack(fill='both',expand=True)
-        visible = view
-        panes.paneconfigure(lower_group,minsize=170 if view=='history' else 125)
+        if visible != view:
+            {'status':chart,'log':log,'history':history_panel}[visible].pack_forget()
+            {'status':chart,'log':log,'history':history_panel}[view].pack(fill='both',expand=True)
+            visible = view
+        limit_sash()
         if view=='history':
             # Leave room for table headings and rows without losing resizable sash.
             def fit_table():
@@ -336,7 +334,7 @@ def build_gismt_panel(parent):
         status_mode.configure(style='Selected.Tab.TButton' if view == 'status' else 'Tab.TButton')
         history_mode.configure(style='Selected.Tab.TButton' if view == 'history' else 'Tab.TButton')
         if view == 'history' and cached is not None:
-            fetch_selected_history()
+            fetch_selected_history(reuse=True)
 
     def toggle_log():
         show_panel(mode if visible == 'log' else 'log')
@@ -362,21 +360,52 @@ def build_gismt_panel(parent):
     line = Font(root=win,font=log.cget('font')).metrics('linespace')
     margin = max(0,log.winfo_reqheight()-rows*line)
     def upper_minimum():
-        # Include the fixed fields and buttons so dragging cannot hide controls.
-        return sum(w.winfo_reqheight() for w in (title,fields,options,tools))+72
+        # Fixed controls, all pack margins, and two visible text lines.
+        return sum(w.winfo_reqheight() for w in (title,fields,options,tools))+2*line+39
+    def lower_minimum():
+        # Reserve font-aware rows even when the status card is temporarily hidden.
+        base = modes.winfo_reqheight()+chart.winfo_reqheight()+15
+        if visible=='history':
+            base=max(base,modes.winfo_reqheight()+chooser.winfo_reqheight()+
+                     history_table.header.winfo_reqheight()+2*line+
+                     history_table.footer.winfo_reqheight()+28)
+        return base
     panes.add(upper,minsize=upper_minimum(),stretch='always')
-    panes.add(lower_group,minsize=125,height=min(350,max(165,rows*line+margin+35)),stretch='never')
+    panes.add(lower_group,minsize=lower_minimum(),height=min(350,max(165,rows*line+margin+35)),stretch='never')
+    limit_job = None
+    def update_limits():
+        nonlocal limit_job
+        limit_job=None
+        up, lo = upper_minimum(), lower_minimum()
+        for widget,needed in ((upper,up),(lower_group,lo)):
+            if int(panes.panecget(widget,'minsize'))!=needed:
+                panes.paneconfigure(widget,minsize=needed)
+        # Entire window: fixed chrome plus both guaranteed pane minima.
+        if panes.winfo_ismapped():
+            overhead=max(0,win.winfo_height()-panes.winfo_height())
+            width, height = win.minsize()
+            minimum=overhead+up+lo+int(panes.cget('sashwidth'))+4
+            if height!=minimum:
+                win.minsize(width,minimum)
     def limit_sash(event=None):
-        needed=upper_minimum()
-        if int(panes.panecget(upper,'minsize'))!=needed:
-            panes.paneconfigure(upper,minsize=needed)
-    for fixed in (title,fields,options,tools):
+        nonlocal limit_job
+        if limit_job is None:
+            limit_job=panes.after(50,update_limits)
+    for fixed in (title,fields,options,tools,modes,chart,panes):
         fixed.bind('<Configure>',limit_sash,add='+')
+    def cancel_limits(event):
+        if limit_job is not None:
+            panes.after_cancel(limit_job)
+    panes.bind('<Destroy>',cancel_limits,add='+')
     panes.after_idle(limit_sash)
     status = tk.StringVar(master=win)
     status_label=ttk.Label(panel,textvariable=status,wraplength=600,style='Background.TLabel')
     full(status_label,7)
-    panel.bind('<Configure>',lambda e: status_label.configure(wraplength=max(200,e.width-12)),add='+')
+    def wrap_status(event):
+        width=max(200,event.width-12)
+        if str(status_label.cget('wraplength'))!=str(width):
+            status_label.configure(wraplength=width)
+    panel.bind('<Configure>',wrap_status,add='+')
 
     def resized(event):
         count = round((lower.winfo_height()-margin)/line)
@@ -385,7 +414,7 @@ def build_gismt_panel(parent):
         except OSError:
             status.set('Не удалось сохранить высоту журнала.')
 
-    panes.bind('<ButtonRelease-1>',lambda event: panes.after_idle(resized, event),add='+')
+    panes.bind('<ButtonRelease-1>',lambda event: panes.after_idle(resized, event) if panes.identify(event.x,event.y) else None,add='+')
     actions = ttk.Frame(panel,style='Background.TFrame')
     full(actions,8)
     certs, tasks = [], Queue()
@@ -466,14 +495,31 @@ def build_gismt_panel(parent):
         finish()
 
     def add_files(paths=None, upd_only=False):
+        if busy:
+            return
         paths = paths or filedialog.askopenfilenames(parent=win,title='Добавить коды',
             filetypes=[('Excel и текст','*.xlsx *.xlsm *.xls *.txt'),('Excel','*.xlsx *.xlsm *.xls'),('Блокнот','*.txt')])
-        for path in paths:
-            try:
-                codes, errors, repeats = parse(cells(path, upd_only=upd_only))
+        if not paths:
+            return
+        def read_files():
+            from gismt_sources import read_sources
+            results=[]
+            for path in paths:
+                try:
+                    codes, errors, repeats = parse(cells(path, upd_only=upd_only))
+                    imported = read_sources(path) if codes else []
+                    results.append((Path(path).name, codes, errors, repeats, imported, None))
+                except Exception as exc:
+                    results.append((Path(path).name, [], [], 0, [], str(exc)))
+            return results
+        def loaded(results):
+            # Controls stay disabled during I/O; only Tk's main thread inserts data.
+            entry.configure(state='normal')
+            for name,codes,errors,repeats,imported,error in results:
+                if error:
+                    messagebox.showerror('Чтение файла',error,parent=win)
+                    continue
                 if codes:
-                    from gismt_sources import read_sources
-                    imported = read_sources(path)
                     if upd_only:
                         sources.clear()
                         entry.delete('1.0','end')
@@ -484,16 +530,18 @@ def build_gismt_panel(parent):
                             previous['codes'].update(group['codes'])
                         else:
                             sources.append(group)
-                    entry.insert('end', ('\n' if entry.get('1.0','end-1c').strip() else '')+'\n'.join(codes))
-                write(f'{Path(path).name}: добавлено {len(codes)}, повторов {repeats}, пропущено {len(errors)}', 'warn' if errors or repeats else 'ok')
+                    entry.insert('end', ('\n' if entry.index('end-1c')!='1.0' else '')+'\n'.join(codes))
+                    invalidate()
+                write(f'{name}: добавлено {len(codes)}, повторов {repeats}, пропущено {len(errors)}', 'warn' if errors or repeats else 'ok')
                 if errors:
                     messagebox.showwarning('Пропущенные значения',
                         f'Пропущено: {len(errors)}. Первые примеры:\n'+'\n'.join(errors[:5]),parent=win)
-            except Exception as exc:
-                messagebox.showerror('Чтение файла',str(exc),parent=win)
-
+            status.set('Коды загружены. Нажмите «Проверить коды».')
+        status.set('Загрузка кодов из файлов…')
+        execute(read_files,loaded,'Не удалось загрузить коды.')
     def invalidate(*args):
-        nonlocal cached
+        nonlocal cached, displayed_history
+        displayed_history=None
         if cached is not None:
             cached = None
             history_combo.set('')
@@ -505,16 +553,31 @@ def build_gismt_panel(parent):
             export_button.configure(state='disabled')
             status.set('Данные изменились. Проверьте коды заново.')
 
+    edit_job = None
+    def reconcile_sources():
+        nonlocal edit_job
+        if edit_job is not None:
+            entry.after_cancel(edit_job)
+            edit_job = None
+        if sources:
+            from gismt_sources import active_sources
+            codes = parse([entry.get('1.0','end-1c')])[0]
+            sources[:] = active_sources(sources,codes)
     def changed(event):
+        nonlocal edit_job
         if entry.edit_modified():
             entry.edit_modified(False)
-            from gismt_sources import active_sources
-            # Keep associations only for codes still present after editing.
-            if sources:
-                codes = parse([entry.get('1.0','end-1c')])[0]
-                sources[:] = active_sources(sources, codes)
             invalidate()
-
+            if edit_job is not None:
+                entry.after_cancel(edit_job)
+                edit_job=None
+            if sources:
+                edit_job=entry.after(350,reconcile_sources)
+            schedule_numbers()
+    def cancel_edit(event):
+        if edit_job is not None:
+            entry.after_cancel(edit_job)
+    entry.bind('<Destroy>',cancel_edit,add='+')
     def set_busy(active):
         nonlocal busy
         busy = active
@@ -555,6 +618,12 @@ def build_gismt_panel(parent):
                 tasks.put(('error',str(exc)))
         threading.Thread(target=worker,daemon=True).start()
         def poll():
+            latest = None
+            def apply_progress(value):
+                if value is not None:
+                    status.set(value)
+                    if '%' in value:
+                        bar.configure(value=int(value.split('%')[0]))
             try:
                 while True:
                     kind, value = tasks.get_nowait()
@@ -564,10 +633,9 @@ def build_gismt_panel(parent):
                         stop_button.pack(side='right')
                         continue
                     if kind=='progress':
-                        status.set(value)
-                        if '%' in value:
-                            bar.configure(value=int(value.split('%')[0]))
+                        latest=value
                         continue
+                    apply_progress(latest)
                     if kind=='error':
                         status.set(failure)
                         write(value)
@@ -576,14 +644,19 @@ def build_gismt_panel(parent):
                     set_busy(False)
                     return
             except Empty:
+                apply_progress(latest)
                 win.after(120,poll)
         poll()
 
-    def fetch_selected_history(event=None):
+    displayed_history = None
+    def fetch_selected_history(event=None, *, reuse=False):
+        nonlocal displayed_history
         if busy or cached is None or session is None:
             return
         report, _ = cached
         code = history_combo.get()
+        if reuse and displayed_history == (id(report),code):
+            return
         if not code:
             show_history_message('В проверке нет КИЗ. История КИТУ здесь не отображается.')
             return
@@ -604,7 +677,9 @@ def build_gismt_panel(parent):
                 auth.http.close()
 
         def completed(value):
+            nonlocal displayed_history
             rows, error = value
+            displayed_history=(id(report),code) if not error else None
             if error or not rows:
                 history_table.show_message(error or 'Доступных событий нет. Это не означает, что движения не было.')
             else:
@@ -636,7 +711,7 @@ def build_gismt_panel(parent):
                 'Не удалось сохранить Excel. Выберите другой файл и повторите сохранение.')
 
     def start():
-        nonlocal session
+        nonlocal session, edit_job
         if busy:
             return
         if mode == 'history' and cached is not None:
@@ -662,7 +737,11 @@ def build_gismt_panel(parent):
                 '\n'.join(errors[:3])+f'\nПропустить {len(errors)} и проверить {len(codes)}?',parent=win):
             return
         from gismt_sources import active_sources
+        if edit_job is not None:
+            entry.after_cancel(edit_job)
+            edit_job=None
         source_snapshot = active_sources(sources, codes)
+        sources[:] = source_snapshot
         invalidate()
         entry.edit_modified(False)
         bar.configure(value=0)

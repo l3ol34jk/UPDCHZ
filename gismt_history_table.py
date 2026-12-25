@@ -50,6 +50,9 @@ class HistoryTable(ttk.Frame):
         menu.add_command(label='Копировать событие',command=self.copy)
         self.canvas.bind('<Button-3>',lambda e:(self._select(e),menu.tk_popup(e.x_root,e.y_root)))
         self._pending=None
+        self._rendered_width=None
+        self._row_backgrounds=[]
+        self._dirty=True
 
     def destroy(self):
         if self._pending is not None:
@@ -60,6 +63,7 @@ class HistoryTable(ttk.Frame):
     def show_message(self,text):
         self.rows=[]
         self.selected=None
+        self._dirty=True
         self.message.set(text)
         self.canvas.yview_moveto(0)
         self._schedule()
@@ -67,6 +71,7 @@ class HistoryTable(ttk.Frame):
     def show_rows(self,rows):
         self.rows=list(rows)
         self.selected=None
+        self._dirty=True
         count=len(self.rows)
         self.message.set(f'Доступных событий: {count} · Двойной щелчок — подробности')
         self.canvas.yview_moveto(0)
@@ -74,13 +79,17 @@ class HistoryTable(ttk.Frame):
 
     def _schedule(self,event=None):
         if self._pending is None:
-            self._pending=self.after_idle(self._render)
+            self._pending=self.after(40,self._render)
 
     def _render(self):
         self._pending=None
         w=self.canvas.winfo_width()
         if w < 60:
             return
+        if not self._dirty and self._rendered_width==w:
+            return
+        self._dirty=False
+        self._rendered_width=w
         self.footer.configure(wraplength=max(100,w))
         # Reserve practical widths; wrap company names and long document numbers.
         date=max(self.strong.measure('Дата')+16,self.normal.measure('25.12.2026')+18)
@@ -98,6 +107,7 @@ class HistoryTable(ttk.Frame):
         c=self.canvas
         c.delete('all')
         self.row_bounds=[]
+        self._row_backgrounds=[]
         y=0
         if not self.rows:
             c.configure(scrollregion=(0,0,w,1))
@@ -119,6 +129,7 @@ class HistoryTable(ttk.Frame):
             row_bg=SELECTED if selected else (ROW if n%2 else SURFACE)
             bg=c.create_rectangle(1,y,w-1,y2,fill=row_bg,outline='',tags=(f'row{n}',))
             c.tag_lower(bg)
+            self._row_backgrounds.append(bg)
             x1,t1,x2,t2=c.bbox(ids[1])
             badge_bg,badge_fg=PALETTE.get(row.color,PALETTE['warn'])
             b=round_rect(c,x1-6,t1-3,min(xs[2]-5,x2+6),t2+3,r=7,
@@ -144,13 +155,19 @@ class HistoryTable(ttk.Frame):
         y=self.canvas.canvasy(event.y)
         for i,(a,b) in enumerate(self.row_bounds):
             if a<=y<b:
-                self.selected=i
-                self._schedule()
+                self._set_selection(i)
                 break
+
+    def _set_selection(self,index):
+        old=self.selected
+        self.selected=index
+        for n in {old,index}:
+            if n is not None and n<len(self._row_backgrounds):
+                self.canvas.itemconfigure(self._row_backgrounds[n],fill=SELECTED if n==index else (ROW if n%2 else SURFACE))
 
     def _move(self,step):
         if self.rows:
-            self.selected=max(0,min(len(self.rows)-1,(self.selected if self.selected is not None else -1)+step))
+            self._set_selection(max(0,min(len(self.rows)-1,(self.selected if self.selected is not None else -1)+step)))
             if self.row_bounds:
                 top,bottom=self.row_bounds[self.selected]
                 viewstart=self.canvas.canvasy(0)
@@ -160,7 +177,6 @@ class HistoryTable(ttk.Frame):
                     self.canvas.yview_moveto(top/max(1,total))
                 elif bottom>viewstart+viewheight:
                     self.canvas.yview_moveto((bottom-viewheight)/max(1,total))
-            self._schedule()
         return 'break'
 
     def details(self):

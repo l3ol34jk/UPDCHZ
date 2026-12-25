@@ -43,9 +43,9 @@ class Tabs(unittest.TestCase):
     def test_one(self):
         wb = self.save()
         self.assertEqual(self.target.name,date.today().strftime('00001 от %d.%m.%Y.xlsx'))
-        self.assertEqual(wb.sheetnames,['Проверка КМ','00001'])
-        self.assertEqual(wb.active['F3'].hyperlink.location,"'00001'!A1")
-        self.assertEqual(wb['00001']['A1'].hyperlink.location,"'Проверка КМ'!A1")
+        self.assertEqual(wb.sheetnames,['00001'])
+        self.assertEqual(wb.active['F3'].value,'00001')
+        self.assertIsNone(wb['00001']['A1'].hyperlink)
         self.assertEqual(wb['00001'].auto_filter.ref,'A2:H5')
 
     def test_multiple_and_missing(self):
@@ -54,7 +54,7 @@ class Tabs(unittest.TestCase):
         self.report.marks[2]['shipment_notes'] = ['Нет доступа']
         wb = self.save()
         self.assertEqual(self.target.name,date.today().strftime('ООО «Демо» от %d.%m.%Y.xlsx'))
-        self.assertEqual(wb.sheetnames,['Проверка КМ','00001','00002','Без УПД'])
+        self.assertEqual(wb.sheetnames,['00001','00002','Без УПД'])
         self.assertEqual([x.value for x in wb['00001']['A'][2:]],[KI1,KI2])
         self.assertEqual([x.value for x in wb['00002']['A'][2:]],[KI1])
         self.assertEqual(wb['Без УПД']['A3'].value, KI3)
@@ -65,7 +65,7 @@ class Tabs(unittest.TestCase):
         self.report.marks[1]['shipments'] = [sale('00001','c','Другой','3333333333')]
         wb = self.save()
         self.assertTrue(self.target.name.startswith('Несколько контрагентов '))
-        self.assertEqual(wb.sheetnames,['Проверка КМ','00001','00001 (2)'])
+        self.assertEqual(wb.sheetnames,['00001','00001 (2)'])
         self.assertEqual(wb['00001 (2)']['H3'].value,'Другой')
 
     def test_long_unsafe_and_reserved_names(self):
@@ -73,10 +73,10 @@ class Tabs(unittest.TestCase):
         for i,mark in enumerate(self.report.marks):
             mark['shipments']=[sale(numbers[i], str(i))]
         wb=self.save()
-        self.assertEqual(wb.sheetnames[1:3],['D_1_ка','D_1_ка (2)'])
+        self.assertEqual(wb.sheetnames[:2],['D_1_ка','D_1_ка (2)'])
         self.assertLessEqual(len(wb.sheetnames[-1]),31)
         self.assertEqual(wb.worksheets[-1]['F3'].value,numbers[-1])
-        self.assertIn("Д''",wb.active['F5'].hyperlink.location)
+        self.assertTrue(wb.sheetnames[-1].startswith("Д'"))
         self.assertEqual(excel_filename([('CON','','')]),'_CON.xlsx')
         self.assertEqual(excel_filename([('D/1:ка','','')]),'D_1_ка.xlsx')
 
@@ -84,7 +84,7 @@ class Tabs(unittest.TestCase):
         for mark in self.report.marks:
             mark['shipments']=[]
         wb=self.save()
-        self.assertEqual(wb.sheetnames,['Проверка КМ','Без УПД'])
+        self.assertEqual(wb.sheetnames,['Статусы'])
         self.assertEqual(self.target.name,date.today().strftime('Проверка КМ от %d.%m.%Y.xlsx'))
 
     def xml(self, number):

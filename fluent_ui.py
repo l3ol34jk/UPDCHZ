@@ -76,9 +76,9 @@ def install_fluent(root,style=None):
     style.map('TCheckbutton',indicatorcolor=[('selected',GREEN)],foreground=[('disabled','#8796A6')])
     style.configure('TScrollbar',background='#C8D9EA',troughcolor=SURFACE,arrowcolor=MUTED,
                     bordercolor=SURFACE,lightcolor=SURFACE,darkcolor=SURFACE)
-    style.configure('TEntry',fieldbackground='#FFFFFF',foreground=INK,insertcolor=INK,padding=(7,5))
+    style.configure('TEntry',fieldbackground='#FFFFFF',foreground=INK,insertcolor=INK,padding=(7,3))
     style.configure('TCombobox',fieldbackground='#FFFFFF',background='#E8EFF8',
-                    foreground=INK,arrowcolor=INK,insertcolor=INK,padding=(7,5),
+                    foreground=INK,arrowcolor=INK,insertcolor=INK,padding=(7,3),
                     bordercolor=BORDER,lightcolor='#FFFFFF',darkcolor='#FFFFFF',
                     selectbackground=SELECTED,selectforeground=INK)
     style.map('TCombobox',fieldbackground=[('disabled','#EEF3F8'),('readonly','#FFFFFF')],
@@ -94,9 +94,11 @@ def install_fluent(root,style=None):
         states=[('disabled',parts[1]),('pressed',parts[2]),('focus',parts[3]),('active',parts[4])] if len(parts)==5 else []
         style.element_create(name,'image',parts[0],*states,border=border,sticky='nsew')
 
-    element('UPDFluentCard',[(SURFACE,BORDER)],radius=12,border=13)
-    style.layout('Card.TFrame',[('UPDFluentCard',{'sticky':'nsew'})])
-    style.configure('Card.TFrame',background=BASE,padding=10)
+    # A full-window stretched transparent PhotoImage is very costly on Windows.
+    # Use a native solid surface for the large cards, keep rounded control images.
+    style.layout('Card.TFrame',[('Frame.border',{'sticky':'nsew'})])
+    style.configure('Card.TFrame',background=SURFACE,bordercolor=BORDER,
+                    lightcolor=BORDER,darkcolor=BORDER,relief='solid',borderwidth=1,padding=6)
     element('UPDFluentEntry',[('#FFFFFF','#B8CBE0'),('#EEF3F8','#D5E0EC'),
                               ('#FFFFFF','#86ABD1'),('#FFFFFF','#6599CC'),('#FFFFFF','#9CBBDC')])
     style.layout('TEntry',[('UPDFluentEntry',{'sticky':'nsew','children':[
@@ -125,7 +127,7 @@ def install_fluent(root,style=None):
         style.layout(name,[(el,{'sticky':'nsew','children':[('Button.padding',{'sticky':'nsew',
                      'children':[('Button.label',{'sticky':'nsew'})]})]})])
         primary=name=='Green.TButton'; emphasis=primary or name in ('SoftGreen.TButton','Selected.Tab.TButton')
-        style.configure(name,padding=(10,6 if 'Tab' not in name else 5),
+        style.configure(name,padding=(10,3),
                         font=('Segoe UI',10,'bold' if emphasis else 'normal'))
         style.map(name,foreground=[('disabled','#E9F1EC' if primary else '#8493A2'),
                                    ('!disabled','#FFFFFF' if primary else INK)])
@@ -149,19 +151,32 @@ class Progress(tk.Canvas):
         super().__init__(parent,height=12,background=BASE,highlightthickness=0,bd=0)
         self.maximum=maximum
         self.value=0.0
-        self.bind('<Configure>',lambda _:self.paint())
+        self._painted=None
+        self._pending=None
+        self.bind('<Configure>',self.schedule)
+        self.bind('<Destroy>',self._cancel,add='+')
     def configure(self,cnf=None,**kw):
         if cnf is None and not kw:
             return super().configure()
         if 'value' in kw:
             self.value=max(0,min(self.maximum,float(kw.pop('value'))))
-            self.paint()
+            self.schedule()
         if cnf is not None or kw:
             return super().configure(cnf,**kw)
     config=configure
+    def _cancel(self,event=None):
+        if self._pending is not None:
+            self.after_cancel(self._pending)
+            self._pending=None
+    def schedule(self,event=None):
+        if self._pending is None:
+            self._pending=self.after(30,self.paint)
     def paint(self):
+        self._pending=None
         w,h=self.winfo_width(),self.winfo_height()
-        if w<2 or h<2:return
+        state=(w,h,self.value)
+        if w<2 or h<2 or self._painted==state:return
+        self._painted=state
         self.delete('all')
         round_rect(self,0,1,w-1,h-1, r=h/2,fill='#C9D8E9',outline='')
         fill=(w-1)*self.value/self.maximum
