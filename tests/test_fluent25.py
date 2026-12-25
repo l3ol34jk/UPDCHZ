@@ -87,7 +87,12 @@ class Fluent25(unittest.TestCase):
             for child in parent.winfo_children():
                 yield child
                 yield from walk(child)
+        roots=[]
         class TestWindow(RealTk):
+            def __init__(root,*args,**kwargs):
+                super().__init__(*args,**kwargs)
+                roots.append(root)
+
             def mainloop(root,*args):
                 def until(predicate):
                     end=time.monotonic()+10
@@ -151,8 +156,14 @@ class Fluent25(unittest.TestCase):
                     test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Selected.Tab.TButton')
                     test.assertTrue(buttons['Сохранить в Excel'].instate(['!disabled']))
                 finally:
+                    root.update_idletasks()
                     root.destroy()
+                    roots.remove(root)
         with TemporaryDirectory() as d,patch.dict(os.environ,{'LOCALAPPDATA':d,'USERPROFILE':d}), \
                 patch('gismt_tk.list_certificates',return_value=[dict(thumbprint='DEMO',subject='ООО Демо')]), \
                 patch('gismt_tk.AuthSession',return_value=reader.auth),patch('tkinter.Tk',TestWindow):
-            window()
+            try:
+                window()
+            finally:
+                for root in roots:
+                    root.destroy()

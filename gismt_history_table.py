@@ -51,6 +51,12 @@ class HistoryTable(ttk.Frame):
         self.canvas.bind('<Button-3>',lambda e:(self._select(e),menu.tk_popup(e.x_root,e.y_root)))
         self._pending=None
 
+    def destroy(self):
+        if self._pending is not None:
+            self.after_cancel(self._pending)
+            self._pending=None
+        super().destroy()
+
     def show_message(self,text):
         self.rows=[]
         self.selected=None

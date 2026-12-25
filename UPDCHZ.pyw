@@ -728,7 +728,7 @@ def window():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.5")
     root = tk.Tk()
     font = ("Segoe UI", 10)
-    from fluent_ui import install_fluent, button, skin_caption, SURFACE, INK
+    from fluent_ui import install_fluent, button as make_button, skin_caption, SURFACE, INK
     style = ttk.Style(root)
     install_fluent(root,style)
     if os.name == "nt":
@@ -827,14 +827,14 @@ def window():
     actions = ttk.Frame(extraction)
     actions.pack(fill="x", pady=4)
     buttons = (
-        button(actions,"Выбрать УПД / ZIP",command=choose_files,style="SoftGreen.TButton",icon="folder"),
-        button(actions,"Выгрузить всю папку",command=choose,icon="folder"),
+        make_button(actions,"Выбрать УПД / ZIP",command=choose_files,style="SoftGreen.TButton",icon="folder"),
+        make_button(actions,"Выгрузить всю папку",command=choose,icon="folder"),
     )
     for button in buttons:
         button.pack(side="left", padx=2, fill="x",expand=True)
     saved_row = ttk.Frame(extraction)
     saved_row.pack(fill="x")
-    check_last = button(saved_row,"Коды из УПД ↓",state="disabled",style="SoftGreen.TButton")
+    check_last = make_button(saved_row,"Коды из УПД ↓",state="disabled",style="SoftGreen.TButton")
     check_last.pack(side="right")
     info = ttk.Label(saved_row, textvariable=status, wraplength=475)
     info.pack(side="left",fill="x",expand=True)
