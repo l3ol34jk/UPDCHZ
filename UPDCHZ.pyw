@@ -668,13 +668,13 @@ def export(folder, output=None, warn=warn, selected=None, progress=None, on_save
 
 
 def setup_windows(root):
-    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.4.exe."""
+    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.5.exe."""
     import base64
     import subprocess
 
     folder = Path(os.environ["LOCALAPPDATA"]) / "UPDCHZ"
     folder.mkdir(parents=True, exist_ok=True)
-    icon = folder / "UPDCHZ_v2.4.ico"
+    icon = folder / "UPDCHZ_v2.5.ico"
     data = base64.b64decode(ICON_DATA)
     if not icon.exists() or icon.read_bytes() != data:
         icon.write_bytes(data)
@@ -682,7 +682,7 @@ def setup_windows(root):
     root.iconbitmap(default=str(icon))
 
     script = APP_PATH
-    marker = folder / "shortcut_v2.4.txt"
+    marker = folder / "shortcut_v2.5.txt"
     if marker.is_file() and marker.read_text(encoding="utf-8") == str(script):
         return
     env = dict(os.environ, UPD_SCRIPT=str(script), UPD_ICON=str(icon),
@@ -691,17 +691,17 @@ def setup_windows(root):
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$link = Join-Path $desktop 'UPDCHZ 2.4.lnk'
+$link = Join-Path $desktop 'UPDCHZ 2.5.lnk'
 $shortcut = $shell.CreateShortcut($link)
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.4.ico*')) {
+if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.5.ico*')) {
     $index = 2
     do {
-        $link = Join-Path $desktop ("UPDCHZ 2.4 ({0}).lnk" -f $index)
+        $link = Join-Path $desktop ("UPDCHZ 2.5 ({0}).lnk" -f $index)
         $index++
     } while (Test-Path -LiteralPath $link)
     $shortcut = $shell.CreateShortcut($link)
 }
-$shortcut.Description = 'UPDCHZ 2.4'
+$shortcut.Description = 'UPDCHZ 2.5'
 $shortcut.TargetPath = $env:UPD_SCRIPT
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $env:UPD_DIR
@@ -725,36 +725,29 @@ def window():
 
     if os.name == "nt":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.4")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.5")
     root = tk.Tk()
     font = ("Segoe UI", 10)
+    from fluent_ui import install_fluent, button, skin_caption, SURFACE, INK
     style = ttk.Style(root)
-    style.theme_use("clam")
-    root.configure(background="white")
-    style.configure(".",font=font,background="white",foreground="#15251E")
-    style.configure("TLabel", font=font)
-    style.configure("Title.TLabel",font=("Segoe UI",13,"bold"),foreground="white",background="#005932",padding=(10,4))
-    style.configure("Green.TButton",font=("Segoe UI",11,"bold"),foreground="white",background="#006336",padding=(8,6))
-    style.map("Green.TButton",background=[("disabled","#788980"),("active","#004725")],foreground=[("disabled","#EFF3F0")])
-    style.map("TButton",background=[("active","#E2F3E9")])
-    style.configure("TProgressbar",background="#08763D",troughcolor="#E2EFE7")
-    style.configure("TButton", font=font, padding=(10, 4))
-    from rounded_ui import install_rounded_buttons
-    install_rounded_buttons(root, style)
+    install_fluent(root,style)
     if os.name == "nt":
         import subprocess
         try:
             setup_windows(root)
         except (OSError, KeyError, subprocess.SubprocessError, tk.TclError) as error:
             messagebox.showwarning("Оформление УПД",
-                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.4.exe.\n"
+                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.5.exe.\n"
                 + (str(error) if isinstance(error, (OSError, tk.TclError)) else type(error).__name__),
                 parent=root)
-    root.title("UPDCHZ 2.4 · УПД и проверка КМ")
+    root.title("UPDCHZ 2.5 · УПД и проверка КМ")
+    root.after_idle(lambda: skin_caption(root))
     root.minsize(700, 640)
-    root.geometry(f"{min(920,root.winfo_screenwidth()-30)}x{min(830,root.winfo_screenheight()-90)}")
-    panel = ttk.Frame(root, padding=10)
+    root.geometry(f"{min(940,root.winfo_screenwidth()-30)}x{min(830,root.winfo_screenheight()-90)}")
+    panel = ttk.Frame(root, padding=9,style="Background.TFrame")
     panel.pack(fill="both", expand=True)
+    extraction = ttk.Frame(panel,style="Card.TFrame",padding=9)
+    extraction.pack(fill="x",pady=(0,5))
     status = tk.StringVar(value="Выберите УПД или добавьте коды для проверки ниже.")
     pool = ThreadPoolExecutor(max_workers=1)
 
@@ -830,23 +823,23 @@ def window():
 
         check()
 
-    ttk.Label(panel,text="Извлечение КИЗ и КИТУ из УПД",style="Title.TLabel").pack(fill="x")
-    actions = ttk.Frame(panel)
+    ttk.Label(extraction,text="Извлечение КИЗ и КИТУ из УПД",style="Title.TLabel").pack(fill="x")
+    actions = ttk.Frame(extraction)
     actions.pack(fill="x", pady=4)
     buttons = (
-        ttk.Button(actions, text="Выбрать УПД / ZIP", command=choose_files),
-        ttk.Button(actions, text="Выгрузить всю папку", command=choose),
+        button(actions,"Выбрать УПД / ZIP",command=choose_files,style="SoftGreen.TButton",icon="folder"),
+        button(actions,"Выгрузить всю папку",command=choose,icon="folder"),
     )
     for button in buttons:
         button.pack(side="left", padx=2, fill="x",expand=True)
-    saved_row = ttk.Frame(panel)
+    saved_row = ttk.Frame(extraction)
     saved_row.pack(fill="x")
-    check_last = ttk.Button(saved_row, text="Коды из УПД ↓",state="disabled")
+    check_last = button(saved_row,"Коды из УПД ↓",state="disabled",style="SoftGreen.TButton")
     check_last.pack(side="right")
     info = ttk.Label(saved_row, textvariable=status, wraplength=475)
     info.pack(side="left",fill="x",expand=True)
-    panel.bind("<Configure>", lambda event: info.configure(wraplength=max(200, event.width - 180)))
-    log = ScrolledText(panel, font=font, width=65, height=2, wrap="word", state="disabled")
+    extraction.bind("<Configure>", lambda event: info.configure(wraplength=max(200, event.width - 195)))
+    log = ScrolledText(extraction,font=font,width=65,height=2,wrap="word",state="disabled",background=SURFACE,foreground=INK,relief="flat",bd=0)
 
 
     from gismt_tk import build_gismt_panel

@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import ttk, font, messagebox
 from rounded_ui import round_rect
+from fluent_ui import SURFACE, INK, MUTED, ROW, SELECTED, HEADER, BORDER
 
 HEADERS=('Дата','Операция','Кто → Кому передал','УПД')
 PALETTE={
@@ -21,16 +22,16 @@ class HistoryTable(ttk.Frame):
         self.row_bounds=[]
         self.normal=font.Font(root=self,family='Segoe UI',size=10)
         self.strong=font.Font(root=self,family='Segoe UI',size=10,weight='bold')
-        self.header=tk.Canvas(self,height=32,background='white',highlightthickness=0)
+        self.header=tk.Canvas(self,height=32,background=SURFACE,highlightthickness=0)
         self.header.grid(row=0,column=0,sticky='ew')
-        self.canvas=tk.Canvas(self,height=118,background='white',highlightthickness=0,takefocus=True)
+        self.canvas=tk.Canvas(self,height=118,background=SURFACE,highlightthickness=0,takefocus=True)
         self.canvas.grid(row=1,column=0,sticky='nsew')
         self.scroll=ttk.Scrollbar(self,orient='vertical',command=self.canvas.yview)
         self.scroll.grid(row=1,column=1,sticky='ns')
         self.canvas.configure(yscrollcommand=self.scroll.set)
         self.columnconfigure(0,weight=1)
         self.rowconfigure(1,weight=1)
-        self.footer=ttk.Label(self,textvariable=self.message,foreground='#50685A',
+        self.footer=ttk.Label(self,textvariable=self.message,foreground=MUTED,
                               font=('Segoe UI',9),wraplength=550)
         self.footer.grid(row=2,column=0,columnspan=2,sticky='ew',padx=4,pady=(2,0))
         self.canvas.bind('<Configure>',self._schedule)
@@ -84,9 +85,9 @@ class HistoryTable(ttk.Frame):
         hh=max(30,self.strong.metrics('linespace')+13)
         self.header.configure(height=hh)
         self.header.delete('all')
-        round_rect(self.header,1,1,w-1,hh-1,r=7,fill='#DDEBE2',outline='#C2D3C7')
+        round_rect(self.header,1,1,w-1,hh-1,r=7,fill=HEADER,outline=BORDER)
         for i,title in enumerate(HEADERS):
-            self.header.create_text(xs[i]+9,hh/2,text=title,font=self.strong,fill='#19382A',
+            self.header.create_text(xs[i]+9,hh/2,text=title,font=self.strong,fill=INK,
                                     anchor='w',width=max(10,xs[i+1]-xs[i]-18))
         c=self.canvas
         c.delete('all')
@@ -105,11 +106,11 @@ class HistoryTable(ttk.Frame):
                 left=xs[i]+(16 if i==1 else 9)
                 width=max(10,xs[i+1]-left-(16 if i==1 else 9))
                 ids.append(c.create_text(left,y+7,text=value,font=f,
-                             fill='#24362D',anchor='nw',width=width,tags=(f'row{n}',)))
+                             fill=INK,anchor='nw',width=width,tags=(f'row{n}',)))
             height=max(32,max(c.bbox(i)[3]-c.bbox(i)[1] for i in ids)+16)
             y2=y+height
             selected=n==self.selected
-            row_bg='#DCECF8' if selected else ('#F1F7F2' if n%2 else '#FFFFFF')
+            row_bg=SELECTED if selected else (ROW if n%2 else SURFACE)
             bg=c.create_rectangle(1,y,w-1,y2,fill=row_bg,outline='',tags=(f'row{n}',))
             c.tag_lower(bg)
             x1,t1,x2,t2=c.bbox(ids[1])
@@ -118,7 +119,9 @@ class HistoryTable(ttk.Frame):
                          fill=badge_bg,outline='',tags=(f'row{n}',))
             c.tag_lower(b,ids[1])
             c.itemconfigure(ids[1],fill=badge_fg)
-            c.create_line(1,y2-1,w-1,y2-1,fill='#DCE7DE')
+            c.create_line(1,y2-1,w-1,y2-1,fill=BORDER)
+            for divider in xs[1:-1]:
+                c.create_line(divider,y,divider,y2,fill='#DCE8F5')
             self.row_bounds.append((y,y2))
             y=y2
         c.configure(scrollregion=(0,0,w,y),yscrollincrement=max(8,self.normal.metrics('linespace')))

@@ -192,17 +192,24 @@ def save_log_rows(rows):
 
 def build_gismt_panel(parent):
     win = parent.winfo_toplevel()
-    panel = ttk.Frame(parent)
+    from fluent_ui import (install_fluent, button, Progress, BASE, SURFACE, INK,
+                           MUTED, BORDER, ROW, SELECTED, HEADER)
+    install_fluent(win)
+    panel = ttk.Frame(parent,style='Background.TFrame')
     panel.pack(fill='both', expand=True)
     panel.columnconfigure(1,weight=1)
     panel.rowconfigure(4,weight=1)
-    def label(text,row):
-        ttk.Label(panel,text=text).grid(row=row,column=0,sticky='w',pady=4,padx=5)
     def full(widget,row):
-        widget.grid(row=row,column=0,columnspan=3,sticky='nsew',pady=4)
-    full(ttk.Label(panel,text='Проверка КМ',style='Title.TLabel'),0)
-    fields = ttk.Frame(panel)
-    full(fields,1)
+        widget.grid(row=row,column=0,columnspan=3,sticky='nsew',pady=3)
+    from tkinter.font import Font
+    panes = tk.PanedWindow(panel,orient='vertical',sashwidth=8,sashrelief='flat',
+                           showhandle=False,opaqueresize=True,borderwidth=0,background=BASE)
+    full(panes,4)
+    upper = ttk.Frame(panes,style='Card.TFrame',padding=9)
+    title = ttk.Label(upper,text='Проверка КМ',style='Title.TLabel')
+    title.pack(fill='x',pady=(0,5))
+    fields = ttk.Frame(upper)
+    fields.pack(fill='x',pady=(0,4))
     fields.columnconfigure(3,weight=1)
     tax_var = tk.StringVar(value=load_inn())
     saved_label = tk.StringVar(value='ИНН сохранён' if tax_var.get() else '')
@@ -215,29 +222,28 @@ def build_gismt_panel(parent):
     combo.grid(row=0,column=3,sticky='ew')
     lookup = tk.BooleanVar(value=False)
     cancel_lookup = threading.Event()
-    options = ttk.Frame(panel)
-    full(options,2)
+    options = ttk.Frame(upper)
+    options.pack(fill='x',pady=(0,4))
     shipment_box = ttk.Checkbutton(options, text='Определить УПД отгрузки',
                                    variable=lookup, command=lambda: invalidate())
     shipment_box.pack(side='left',padx=4)
     lookup_hint = ttk.Label(options,text='Отдельная вкладка Excel для каждого УПД',
-                            foreground='#53685F')
+                            foreground=MUTED)
     lookup_hint.pack(side='left',padx=6)
     def stop_search():
         cancel_lookup.set()
         stop_button.configure(state='disabled')
         status.set('Завершаю текущий запрос. Статусы сохранятся.')
-    stop_button = ttk.Button(options,text='Остановить поиск УПД',command=stop_search)
-    from tkinter.font import Font
-    panes = tk.PanedWindow(panel, orient='vertical', sashwidth=9, sashrelief='raised',
-                           showhandle=True, opaqueresize=True, borderwidth=0,background='#E5EEE9')
-    full(panes,4)
-    upper = ttk.Frame(panes)
+    stop_button = button(options,'Остановить поиск УПД',command=stop_search)
     tools = ttk.Frame(upper)
-    tools.pack(side='bottom',fill='x',pady=4)
-    numbers = tk.Canvas(upper,width=43,bg='#F0F5F2',highlightthickness=0)
+    tools.pack(side='bottom',fill='x',pady=(5,0))
+    editor = ttk.Frame(upper,style='Card.TFrame',padding=2)
+    editor.pack(fill='both',expand=True)
+    numbers = tk.Canvas(editor,width=38,bg=ROW,highlightthickness=0)
     numbers.pack(side='left',fill='y')
-    entry = ScrolledText(upper,height=4,width=45,wrap='none',font=('Consolas',11),padx=6,undo=True)
+    entry = ScrolledText(editor,height=3,width=45,wrap='none',font=('Consolas',11),
+                         padx=6,pady=2,undo=True,background='#FFFFFF',
+                         foreground=INK,relief='flat',bd=0,highlightthickness=0)
     def draw_numbers(*args):
         if args:
             entry.vbar.set(*args)
@@ -247,8 +253,8 @@ def build_gismt_panel(parent):
             pos = entry.dlineinfo(index)
             if not pos:
                 break
-            numbers.create_text(38,pos[1]+pos[3]/2,anchor='e',text=index.split('.')[0],
-                                fill='#456653',font=('Consolas',10))
+            numbers.create_text(33,pos[1]+pos[3]/2,anchor='e',text=index.split('.')[0],
+                                fill=MUTED,font=('Consolas',10))
             index = entry.index(index+' +1line')
             if entry.compare(index,'>=','end'):
                 break
@@ -256,16 +262,18 @@ def build_gismt_panel(parent):
     entry.bind('<Configure>',lambda e: entry.after_idle(draw_numbers))
     entry.pack(fill='both',expand=True)
     clipboard(entry)
-    lower = ttk.Frame(panes)
+    lower_group = ttk.Frame(panes,style='Background.TFrame')
+    modes = ttk.Frame(lower_group,style='Background.TFrame')
+    modes.pack(fill='x',padx=5,pady=(0,1))
+    lower = ttk.Frame(lower_group,style='Card.TFrame',padding=8)
+    lower.pack(fill='both',expand=True)
     rows = load_log_rows()
-    log = ScrolledText(lower,height=rows,width=78,wrap='word',state='disabled')
-    chart = tk.Canvas(lower,height=150,background='white',highlightthickness=1,
-                      highlightbackground='#BBCBC0')
+    log = ScrolledText(lower,height=rows,width=78,wrap='word',state='disabled',
+                       background='#FFFFFF',foreground=INK,relief='flat',bd=0,highlightthickness=0,
+                       font=('Segoe UI',10))
+    chart = tk.Canvas(lower,height=150,background=SURFACE,highlightthickness=0)
     chart.pack(fill='both',expand=True)
     history_panel = ttk.Frame(lower)
-    heading = ttk.Label(history_panel,text='История движения КИЗ',font=('Segoe UI',12,'bold'),
-                        background='#DDEBE2',foreground='#163A2A',padding=(8,4))
-    heading.pack(fill='x',padx=3,pady=(2,0))
     chooser = ttk.Frame(history_panel)
     chooser.pack(fill='x', padx=4, pady=4)
     ttk.Label(chooser,text='КИЗ').pack(side='left',padx=4)
@@ -288,9 +296,9 @@ def build_gismt_panel(parent):
         marks,packs,good,warn,bad,pg,pw,pb = totals
         colors = ['#119E52','#F6B912','#E6433F']
         chart.create_text(15,16,text=f'КИЗ   {marks}       КИТУ   {packs}',anchor='w',
-                          font=('Segoe UI',13,'bold'),fill='#13291E')
-        chart.create_text(w-16,16,text='КИЗ  |  КИТУ',anchor='e',fill='#506258')
-        chart.create_rectangle(16,33,w-16,43,fill='#E7EEE9',outline='')
+                          font=('Segoe UI',13,'bold'),fill=INK)
+        chart.create_text(w-16,16,text='КИЗ  |  КИТУ',anchor='e',fill=MUTED)
+        chart.create_rectangle(16,33,w-16,43,fill=ROW,outline='')
         x = 16
         for i,(name,count,color) in enumerate(zip(('В обороте','Прочие / не подтверждены','Выбыли / ошибки'),(good,warn,bad),colors)):
             right = x+(w-32)*count/max(1,marks)
@@ -310,14 +318,14 @@ def build_gismt_panel(parent):
             widget.pack_forget()
         {'status':chart,'log':log,'history':history_panel}[view].pack(fill='both',expand=True)
         visible = view
-        panes.paneconfigure(lower,minsize=190 if view=='history' else 115)
+        panes.paneconfigure(lower_group,minsize=170 if view=='history' else 125)
         if view=='history':
             # Leave room for table headings and rows without losing resizable sash.
             def fit_table():
-                if visible=='history' and panes.winfo_ismapped() and lower.winfo_height()<235:
+                if visible=='history' and panes.winfo_ismapped() and lower_group.winfo_height()<300:
                     x,y=panes.sash_coord(0)
                     available=panes.winfo_height()
-                    panes.sash_place(0,x,max(82,available-285))
+                    panes.sash_place(0,x,max(upper_minimum(),available-310))
             panes.after_idle(fit_table)
         toggle.configure(text='Вернуться' if view == 'log' else 'Журнал')
 
@@ -325,26 +333,25 @@ def build_gismt_panel(parent):
         nonlocal mode
         mode = view
         show_panel(view)
-        status_mode.configure(style='Green.TButton' if view == 'status' else 'TButton')
-        history_mode.configure(style='Green.TButton' if view == 'history' else 'TButton')
+        status_mode.configure(style='Selected.Tab.TButton' if view == 'status' else 'Tab.TButton')
+        history_mode.configure(style='Selected.Tab.TButton' if view == 'history' else 'Tab.TButton')
         if view == 'history' and cached is not None:
             fetch_selected_history()
 
     def toggle_log():
         show_panel(mode if visible == 'log' else 'log')
-    toggle=ttk.Button(tools,text='Журнал',command=toggle_log)
+    toggle=button(tools,'Журнал',command=toggle_log,icon='log')
     toggle.pack(side='right')
-    hint=ttk.Label(tools,textvariable=saved_label,foreground='#326A49')
+    hint=ttk.Label(tools,textvariable=saved_label,foreground=MUTED)
     hint.pack(side='right',padx=6)
-    bar=ttk.Progressbar(panel,maximum=100)
-    modes = ttk.Frame(panel)
-    full(modes,5)
-    status_mode = ttk.Button(modes,text='Статусы КИЗ / КИТУ',command=lambda:switch_mode('status'))
-    status_mode.pack(side='left',fill='x',expand=True,padx=3)
-    history_mode = ttk.Button(modes,text='История движения КИЗ',command=lambda:switch_mode('history'))
-    history_mode.pack(side='left',fill='x',expand=True,padx=3)
-    status_mode.configure(style='Green.TButton')
-    bar.grid(row=6,column=0,columnspan=3,sticky='ew')
+    bar=Progress(panel,maximum=100)
+    status_mode = button(modes,'Статусы КИЗ / КИТУ',command=lambda:switch_mode('status'),
+                         style='Selected.Tab.TButton')
+    status_mode.pack(side='left',fill='x',expand=True,padx=(0,3))
+    history_mode = button(modes,'История движения КИЗ',command=lambda:switch_mode('history'),
+                          style='Tab.TButton')
+    history_mode.pack(side='left',fill='x',expand=True,padx=(0,3))
+    bar.grid(row=6,column=0,columnspan=3,sticky='ew',pady=(3,1))
     session = None
     def drop_session(*args):
         nonlocal session
@@ -354,10 +361,22 @@ def build_gismt_panel(parent):
 
     line = Font(root=win,font=log.cget('font')).metrics('linespace')
     margin = max(0,log.winfo_reqheight()-rows*line)
-    panes.add(upper,minsize=82,stretch='always')
-    panes.add(lower,minsize=115,height=min(330,max(125,rows*line+margin)),stretch='never')
+    def upper_minimum():
+        # Include the fixed fields and buttons so dragging cannot hide controls.
+        return sum(w.winfo_reqheight() for w in (title,fields,options,tools))+72
+    panes.add(upper,minsize=upper_minimum(),stretch='always')
+    panes.add(lower_group,minsize=125,height=min(350,max(165,rows*line+margin+35)),stretch='never')
+    def limit_sash(event=None):
+        needed=upper_minimum()
+        if int(panes.panecget(upper,'minsize'))!=needed:
+            panes.paneconfigure(upper,minsize=needed)
+    for fixed in (title,fields,options,tools):
+        fixed.bind('<Configure>',limit_sash,add='+')
+    panes.after_idle(limit_sash)
     status = tk.StringVar()
-    full(ttk.Label(panel,textvariable=status,wraplength=600),7)
+    status_label=ttk.Label(panel,textvariable=status,wraplength=600,style='Background.TLabel')
+    full(status_label,7)
+    panel.bind('<Configure>',lambda e: status_label.configure(wraplength=max(200,e.width-12)),add='+')
 
     def resized(event):
         count = round((lower.winfo_height()-margin)/line)
@@ -367,7 +386,7 @@ def build_gismt_panel(parent):
             status.set('Не удалось сохранить высоту журнала.')
 
     panes.bind('<ButtonRelease-1>',lambda event: panes.after_idle(resized, event),add='+')
-    actions = ttk.Frame(panel)
+    actions = ttk.Frame(panel,style='Background.TFrame')
     full(actions,8)
     certs, tasks = [], Queue()
     busy = False
@@ -695,18 +714,18 @@ def build_gismt_panel(parent):
             return
         add_files([path], upd_only=True)
 
-    find = ttk.Button(fields,text='Найти УКЭП',command=refresh)
+    find = button(fields,'Найти УКЭП',command=refresh,icon='search')
     find.grid(row=0,column=4,padx=4)
     def clear_codes():
         sources.clear()
         entry.delete('1.0','end')
         invalidate()
-    for name,cmd in [('Добавить Excel / TXT',add_files),
-                     ('Очистить',clear_codes)]:
-        ttk.Button(tools,text=name,command=cmd).pack(side='left',padx=3)
-    run = ttk.Button(actions,text='Проверить коды',style='Green.TButton',command=start)
+    button(tools,'Добавить Excel / TXT',command=add_files,style='SoftGreen.TButton',
+           icon='excel').pack(side='left',padx=3)
+    button(tools,'Очистить',command=clear_codes,icon='clear').pack(side='left',padx=3)
+    run = button(actions,'Проверить коды',style='Green.TButton',command=start,icon='play')
     run.pack(side='left',padx=3,ipady=2,fill='x',expand=True)
-    export_button = ttk.Button(actions,text='Сохранить в Excel',state='disabled',command=export_checked)
+    export_button = button(actions,'Сохранить в Excel',state='disabled',command=export_checked,icon='excel')
     export_button.pack(side='left',padx=3,ipady=2,fill='x',expand=True)
     tax_var.trace_add('write',invalidate)
     combo.bind('<<ComboboxSelected>>',invalidate,add='+')

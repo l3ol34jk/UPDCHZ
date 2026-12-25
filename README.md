@@ -1,4 +1,8 @@
-# UPDCHZ 2.4
+# UPDCHZ 2.5
+
+## Оформление Fluent
+
+Версия 2.5 меняет только интерфейс: светло-голубой фон, скруглённые карточки, кнопки с пиктограммами, голубые вкладки и таблица истории с бело-голубыми строками. Разделитель между проверкой и результатами по-прежнему регулируется. Авторизация УКЭП, вызовы True API, обработка КИЗ/КИТУ и формат Excel не изменены. Цветовая семантика статусов сохранена: жёлтый — прочие/эмиссия, зелёный — в обороте, синий — передача, красный — выбытие/ошибки. Нативный заголовок Windows 11 по возможности окрашивается в голубой; на более ранних Windows используется системный заголовок.
 
 Приложение Windows x64 извлекает коды из УПД, сверяет КИЗ и транспортные упаковки с ГИС МТ и сохраняет результат в Excel. Поиск исходящих УПД включается отдельно.
 
@@ -47,5 +51,5 @@
 ```powershell
 python -m pip install -r requirements.txt
 python -X utf8 -m unittest discover -s tests
-python -m PyInstaller --clean --onefile --windowed --icon upd.ico --name UPDCHZ_v2.4 --hidden-import win32com.client --hidden-import win32event --hidden-import win32api --hidden-import winerror UPDCHZ.pyw
+python -m PyInstaller --clean --onefile --windowed --icon upd.ico --name UPDCHZ_v2.5 --hidden-import win32com.client --hidden-import win32event --hidden-import win32api --hidden-import winerror UPDCHZ.pyw
 ```
