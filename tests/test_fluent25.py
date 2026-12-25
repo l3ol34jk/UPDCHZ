@@ -1,0 +1,183 @@
+"""Full production-window UI regression, using synthetic data and mocked True API."""
+import os
+import runpy
+import sys
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+
+def _capture(root,path):
+    """Optional Windows visual artifact from a real Tk window, not a mockup."""
+    import ctypes
+    from ctypes import wintypes
+    import win32gui,win32ui
+    hwnd=win32gui.GetAncestor(root.winfo_id(),2)
+    a,b,c,d=win32gui.GetWindowRect(hwnd)
+    width,height=c-a,d-b
+    hdc=win32gui.GetWindowDC(hwnd)
+    dc=win32ui.CreateDCFromHandle(hdc)
+    mem=dc.CreateCompatibleDC()
+    bmp=win32ui.CreateBitmap()
+    bmp.CreateCompatibleBitmap(dc,width,height)
+    old=mem.SelectObject(bmp)
+    try:
+        fn=ctypes.windll.user32.PrintWindow
+        fn.argtypes=(wintypes.HWND,wintypes.HDC,wintypes.UINT)
+        if not fn(hwnd,mem.GetSafeHdc(),2):
+            import win32con
+            mem.BitBlt((0,0),(width,height),dc,(0,0),win32con.SRCCOPY)
+        raw=bmp.GetBitmapBits(True)
+        if len(set(raw))<16:
+            raise RuntimeError('preview capture is blank')
+        bmp.SaveBitmapFile(mem,str(path))
+    finally:
+        if old is not None:
+            mem.SelectObject(old)
+        win32gui.DeleteObject(bmp.GetHandle())
+        mem.DeleteDC()
+        dc.DeleteDC()
+        win32gui.ReleaseDC(hwnd,hdc)
+
+
+@unittest.skipUnless(sys.platform=='win32' or os.environ.get('DISPLAY'),'Tk display required')
+class Fluent25(unittest.TestCase):
+    def test_full_design_history_and_resize(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from fluent_ui import BASE,ROW,Progress
+        from gismt_history_table import HistoryTable,HEADERS
+        from test_gismt_bridge import KI1,KI2,item,make_reader,Resp
+        from test_shipments import document,movement
+        from urllib.parse import urlsplit,unquote
+        reader,http=make_reader({KI1:item(KI1),KI2:item(KI2)})
+        old_post,old_get=http.post,http.get
+        http.close=lambda:None
+        events=[dict(cis=KI1,status='EMITTED',timestamp='2026-11-01T10:00:00Z',ownerName='ООО Демо'),
+                dict(cis=KI1,status='INTRODUCED',timestamp='2026-11-05T10:00:00Z',ownerName='ООО Демо'),
+                movement(KI1,'demo1',12,status='INTRODUCED',turnoverType='SELLING'),
+                movement(KI1,'demo2',18,status='INTRODUCED',turnoverType='SELLING')]
+        docs={'demo1':document(KI1,number='001234'), 'demo2':document(KI1,number='005678')}
+        docs['demo1']['body']['sellerInfo']['name']='ООО Демо'
+        docs['demo1']['body']['buyerInfo']['name']='ООО Альфа'
+        docs['demo2']['body']['sellerInfo']['name']='ООО Альфа'
+        docs['demo2']['body']['buyerInfo']['name']='ООО Бета'
+        def post(url,**kw):
+            if url.endswith('/history'):
+                return Resp(events if kw['params']['cis']==KI1 else [])
+            return old_post(url,**kw)
+        def get(url,**kw):
+            if '/doc/' in url:
+                key=unquote(urlsplit(url).path.split('/')[-2])
+                return Resp([{'number':key,**docs[key]}])
+            return old_get(url,**kw)
+        http.post,http.get=post,get
+        program=runpy.run_path(str(Path(__file__).resolve().parents[1]/'UPDCHZ.pyw'))
+        window=program['window']
+        # Skip desktop shortcut creation, but restore the actual app icon.
+        def setup(root):
+            if sys.platform=='win32':
+                root.iconbitmap(str(Path(__file__).resolve().parents[1]/'upd.ico'))
+        window.__globals__['setup_windows']=setup
+        RealTk=tk.Tk
+        test=self
+        def walk(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from walk(child)
+        roots=[]
+        class TestWindow(RealTk):
+            def __init__(root,*args,**kwargs):
+                super().__init__(*args,**kwargs)
+                roots.append(root)
+
+            def mainloop(root,*args):
+                def until(predicate):
+                    end=time.monotonic()+10
+                    while not predicate():
+                        root.update()
+                        time.sleep(.025)
+                        test.assertLess(time.monotonic(),end)
+                try:
+                    root.geometry('940x830+0+0')
+                    root.update()
+                    items=list(walk(root))
+                    buttons={w.cget('text'):w for w in items if isinstance(w,ttk.Button)}
+                    test.assertIn('Выбрать УПД / ZIP',buttons)
+                    test.assertIn('Коды из УПД ↓',buttons)
+                    test.assertIn('Найти УКЭП',buttons)
+                    test.assertEqual(root.cget('background'),BASE)
+                    test.assertGreaterEqual(sum(isinstance(w,ttk.Frame) and w.cget('style')=='Card.TFrame' for w in items),3)
+                    style=ttk.Style(root)
+                    test.assertEqual(style.layout('Green.TButton')[0][0],'UPDRoundGreen')
+                    combo=next(w for w in items if isinstance(w,ttk.Combobox))
+                    until(lambda:combo.current()==0)
+                    inn=next(w for w in items if type(w) is ttk.Entry)
+                    inn.insert(0,reader.auth.inn)
+                    entry=next(w for w in items if isinstance(w,tk.Text) and str(w.cget('state'))=='normal')
+                    entry.insert('1.0',KI1+'\n'+KI2)
+                    root.update()
+                    buttons['Проверить коды'].invoke()
+                    until(lambda:buttons['Сохранить в Excel'].instate(['!disabled']))
+                    buttons['История движения КИЗ'].invoke()
+                    table=next(w for w in items if isinstance(w,HistoryTable))
+                    until(lambda:len(table.rows)==4)
+                    until(lambda:len(table.row_bounds)==4)
+                    root.update_idletasks()
+                    test.assertEqual([r.number for r in table.rows],['—','—','001234','005678'])
+                    test.assertEqual(buttons['История движения КИЗ'].cget('style'),'Selected.Tab.TButton')
+                    test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Tab.TButton')
+                    test.assertEqual(next(w for w in items if isinstance(w,Progress)).value,100)
+                    test.assertGreater(table.canvas.winfo_height(),65)
+                    test.assertEqual(tuple(table.header.itemcget(i,'text') for i in table.header.find_all()
+                                           if table.header.type(i)=='text'),HEADERS)
+                    test.assertTrue(any(table.canvas.type(i)=='rectangle' and table.canvas.itemcget(i,'fill')==ROW
+                                        for i in table.canvas.find_all()))
+                    test.assertLess(buttons['История движения КИЗ'].winfo_rooty(),table.header.winfo_rooty())
+                    for key in ('Найти УКЭП','Очистить','Журнал','Проверить коды','Сохранить в Excel'):
+                        test.assertTrue(buttons[key].winfo_ismapped(),key)
+                    preview=os.getenv('UPDCHZ_UI_PREVIEW')
+                    if preview and sys.platform=='win32':
+                        try:
+                            _capture(root,Path(preview))
+                        except Exception as exc:
+                            print('Optional Windows preview unavailable:',type(exc).__name__,exc)
+                    root.geometry('700x640+0+0')
+                    root.update()
+                    for key in ('Найти УКЭП','Журнал','Проверить коды','Сохранить в Excel'):
+                        test.assertTrue(buttons[key].winfo_ismapped(),key)
+                    # Preserve active history data and existing ability to resize.
+                    test.assertEqual(len(table.rows),4)
+                    paned=next(w for w in items if isinstance(w,tk.PanedWindow))
+                    test.assertEqual(len(paned.panes()),2)
+                    buttons['Статусы КИЗ / КИТУ'].invoke()
+                    root.update()
+                    test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Selected.Tab.TButton')
+                    test.assertTrue(buttons['Сохранить в Excel'].instate(['!disabled']))
+                    from status_panel import StatusPanel
+                    status_panel=next(w for w in items if isinstance(w,StatusPanel))
+                    until(lambda:status_panel.winfo_height()>=status_panel.winfo_reqheight())
+                    test.assertEqual(paned.cget('opaqueresize'),0)
+                    # Try to squeeze the status panel below its minimum.
+                    x,y=paned.sash_coord(0)
+                    paned.sash_place(0,x,paned.winfo_height()-5)
+                    root.update()
+                    for first,second in zip(status_panel.names,status_panel.names[1:]):
+                        test.assertLessEqual(first.winfo_rooty()+first.winfo_height(),second.winfo_rooty())
+                    for label in status_panel.counts:
+                        test.assertLessEqual(label.winfo_rooty()+label.winfo_height(),
+                                             status_panel.winfo_rooty()+status_panel.winfo_height())
+                finally:
+                    root.update_idletasks()
+                    root.destroy()
+                    roots.remove(root)
+        with TemporaryDirectory() as d,patch.dict(os.environ,{'LOCALAPPDATA':d,'USERPROFILE':d}), \
+                patch('gismt_tk.list_certificates',return_value=[dict(thumbprint='DEMO',subject='ООО Демо')]), \
+                patch('gismt_tk.AuthSession',return_value=reader.auth),patch('tkinter.Tk',TestWindow):
+            try:
+                window()
+            finally:
+                for root in roots:
+                    root.destroy()

@@ -36,6 +36,12 @@ class GisMtError(RuntimeError):
     pass
 
 
+class RequestError(GisMtError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"True API вернул HTTP {status}")
+
+
 def clean_code(code: str) -> str:
     """Normalize standard GS1 prefixes; keep optional SSCC AI fields intact."""
     if not isinstance(code, str):
@@ -194,6 +200,7 @@ def _com_module():
                 loader.exec_module(module)
                 sys.modules[name] = module
     import pythoncom
+    import win32com.client  # pythoncom needs VARIANT during Invoke
     return pythoncom
 
 
@@ -263,7 +270,7 @@ def _direct_sign(data, thumb):
     except Exception as exc:
         hr = _com_hresult(exc)
         reason = f'0x{hr & 0xffffffff:08X}' if hr else type(exc).__name__
-        if isinstance(exc,AttributeError) and getattr(exc,'name',None):
+        if isinstance(exc,(AttributeError,ModuleNotFoundError)) and getattr(exc,'name',None):
             reason += ': ' + exc.name
         message = f'КриптоПро напрямую: {operation} ({reason})'
         if stage == 'sign':
@@ -309,28 +316,53 @@ class _Response:
 
 
 class _Transport:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.idle = []
+
+    def close(self):
+        with self.lock:
+            while self.idle:
+                self.idle.pop().close()
+
     # HTTPSConnection uses system trust and does not follow redirects.
     def _send(self, url, timeout, body=None, headers=None):
         target = urlsplit(url)
         if 'https://' + target.netloc not in (PROD, SANDBOX) or target.scheme != 'https':
             raise GisMtError('Недопустимый адрес True API.')
-        connection = HTTPSConnection(target.hostname, timeout=timeout)
+        with self.lock:
+            connection = self.idle.pop() if self.idle else None
+        if connection and connection.host != target.hostname:
+            connection.close()
+            connection = None
+        connection = connection or HTTPSConnection(target.hostname, timeout=timeout)
+        connection.timeout = timeout
         try:
+            if connection.sock:
+                connection.sock.settimeout(timeout)
             path = target.path + ('?' + target.query if target.query else '')
             connection.request('GET' if body is None else 'POST', path, body,
                                {'Content-Type': 'application/json', **(headers or {})})
             response = connection.getresponse()
-            return _Response(response.status, response.read())
-        finally:
+            result = _Response(response.status, response.read())
+            result.retry_after = response.getheader('Retry-After')
+            if response.will_close or '/auth/' in path:
+                connection.close()
+            else:
+                with self.lock:
+                    self.idle.append(connection)
+            return result
+        except Exception:
             connection.close()
+            raise
 
-    def get(self, url, timeout):
-        return self._send(url, timeout)
+    def get(self, url, timeout, headers=None):
+        return self._send(url, timeout, headers=headers)
 
     def post(self, url, timeout, params=None, headers=None, **kwargs):
         if params:
             url += '?' + urlencode(params)
-        return self._send(url, timeout, json.dumps(kwargs['json']).encode(), headers)
+        return self._send(url, timeout, json.dumps(kwargs['json']).encode() if 'json' in kwargs else b'', headers)
 
 
 class AuthSession:
@@ -348,6 +380,12 @@ class AuthSession:
         self._lock = threading.RLock()
         self._token: str | None = None
         self._expires_at = 0.0
+        self.generation = 0
+
+    def authorized(self, rejected=None):
+        with self._lock:
+            token = self.token(force=rejected == self.generation)
+            return token, self.generation
 
     def _login(self) -> str:
         base = self.base_url + "/api/v3/true-api"
@@ -366,6 +404,7 @@ class AuthSession:
         token = data.get("token") if isinstance(data, dict) else None
         if not isinstance(token, str) or not token:
             raise GisMtError("/auth/simpleSignIn не вернул JWT.")
+        self.generation += 1
         self._token = token
         # Same conservative in-memory TTL as ScanFlashMark: refresh 5 min early.
         self._expires_at = time.monotonic() + 10 * 3600
@@ -389,6 +428,7 @@ class CodeState:
     children: tuple[str, ...] | None  # None means API did NOT confirm composition
     gtin: str | None
     note: str = ""
+    product: str = ""
 
 
 @dataclass
@@ -401,12 +441,15 @@ class HierarchyResult:
 
 class TrueApiReader:
     """Read-only True API. Status/owner ONLY from the code's own matched reply."""
-    def __init__(self, auth: AuthSession, *, pg: str = "radio", batch_size: int = 200):
+    def __init__(self, auth: AuthSession, *, pg: str = "radio", batch_size: int = 1000):
         if not re.fullmatch(r"[a-z0-9_-]{1,32}", pg):
             raise ValueError("Недопустимый код товарной группы.")
         if not 1 <= batch_size <= 1000:
             raise ValueError("Лимит True API: до 1000 кодов за запрос.")
         self.auth, self.pg, self.batch_size = auth, pg, batch_size
+        self.serial = threading.Lock()
+        self.throttled = False
+        self.pause_until = 0
         self._cache: dict[str, CodeState] = {}
 
     @staticmethod
@@ -470,61 +513,121 @@ class TrueApiReader:
                          owner_name=info.get("ownerName") or None,
                          parent=parent, children=children,
                          gtin=info.get("gtin") or None,
+                         product=str(info.get("productName") or row.get("productName") or "").strip(),
                          note="" if status else "В ответе нет подтверждённого статуса")
 
     def _request(self, batch: list[str]) -> list[dict]:
         url = self.auth.base_url + "/api/v3/true-api/cises/info"
-        for try_num in (0, 1):
-            token = self.auth.token(force=bool(try_num))
-            reply = self.auth.http.post(url, params={"pg": self.pg},
-                                        json=batch,
-                                        headers={"Authorization": "Bearer " + token,
-                                                 "Accept": "application/json",
-                                                 "Content-Type": "application/json"},
-                                        timeout=40)
-            if reply.status_code == 401 and try_num == 0:
-                continue
-            reply.raise_for_status()
-            return self._items(reply.json())
-        raise GisMtError("True API: не удалось обновить авторизацию после HTTP 401.")
+        reply = self.request_json(url, params={"pg":self.pg}, json=batch)
+        return self._items(reply)
 
-    def read(self, codes: list[str]) -> dict[str, CodeState]:
+    def request_json(self, url, *, get=False, missing_ok=False, **kwargs):
+        """Authenticated read with the same retry policy for codes and documents."""
+        from contextlib import nullcontext
+        from http.client import HTTPException
+        refreshed = False
+        attempts = 0
+        while True:
+            token, generation = self.auth.authorized()
+            try:
+                with self.serial if self.throttled else nullcontext():
+                    delay = self.pause_until - time.monotonic()
+                    if delay > 0:
+                        time.sleep(delay)
+                    send = self.auth.http.get if get else self.auth.http.post
+                    reply = send(url, headers={"Authorization":"Bearer "+token,
+                                               "Accept":"application/json"},
+                                 timeout=40, **kwargs)
+            except (OSError, HTTPException):
+                if attempts >= 2:
+                    raise GisMtError("ГИС МТ не отвечает после трёх попыток.") from None
+                attempts += 1
+                time.sleep(attempts)
+                continue
+            if reply.status_code == 401 and not refreshed:
+                self.auth.authorized(generation)
+                refreshed = True
+                continue
+            if reply.status_code in (429,500,502,503,504) and attempts < 2:
+                attempts += 1
+                delay = 2 ** attempts
+                if reply.status_code == 429:
+                    self.throttled = True
+                    header = getattr(reply,'retry_after',None)
+                    if header and header.isdigit():
+                        delay = max(delay,int(header))
+                    if delay > 120:
+                        raise GisMtError(f"Лимит ГИС МТ. Повторите через {delay} с.")
+                    self.pause_until = time.monotonic()+delay
+                else:
+                    time.sleep(delay)
+                continue
+            if missing_ok and reply.status_code == 404:
+                return []
+            if reply.status_code >= 400:
+                raise RequestError(reply.status_code)
+            reply.raise_for_status()
+            return reply.json()
+
+    def read(self, codes: list[str], on_batch=None) -> dict[str, CodeState]:
         normalized = list(dict.fromkeys(clean_code(code) for code in codes))
         missing = [c for c in normalized if c not in self._cache]
-        for start in range(0, len(missing), self.batch_size):
-            batch = missing[start:start + self.batch_size]
-            rows = self._request(batch)
-            # Explicit identities must match the queried code; never match by GTIN alone.
-            matches: dict[str, list[dict]] = {c: [] for c in batch}
-            bases = {}
-            for c in batch:
-                if c.startswith("00"):
-                    bases.setdefault(_base_sscc(c), []).append(c)
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                ids = self._identities(row)
-                hits = []
-                for c in batch:
-                    if c in ids:
-                        # A different explicit identifier cannot be silently ignored.
-                        if all(x == c or (c.startswith("00") and
-                                          x == _base_sscc(c)) for x in ids):
-                            hits.append(c)
-                    elif (c.startswith("00") and len(c) > 20 and
-                          len(bases.get(_base_sscc(c), [])) == 1 and
-                          ids and all(x == _base_sscc(c) for x in ids)):
-                        # Unique base-only SSCC response to one extended barcode.
+        if not missing:
+            return {code:self._cache[code] for code in normalized}
+        batches = [missing[i:i+self.batch_size] for i in range(0,len(missing),self.batch_size)]
+        if len(batches)==1:
+            self._accept(missing,self._request(missing))
+            if on_batch:
+                on_batch(len(missing))
+        else:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                i = 0
+                while i < len(batches):
+                    step = 1 if self.throttled else 2
+                    jobs = {pool.submit(self._request,b): b for b in batches[i:i+step]}
+                    i += step
+                    for job in as_completed(jobs):
+                        self._accept(jobs[job],job.result())
+                        if on_batch:
+                            on_batch(len(jobs[job]))
+        return {code:self._cache[code] for code in normalized}
+
+    def _accept(self,batch,rows):
+        # Explicit identities must match the queried code; never match by GTIN alone.
+        matches: dict[str, list[dict]] = {c: [] for c in batch}
+        bases = {}
+        for c in batch:
+            if c.startswith("00"):
+                bases.setdefault(_base_sscc(c), []).append(c)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            ids = self._identities(row)
+            hits = []
+            candidates = {c for c in ids if c in matches}
+            for key in ids:
+                if len(bases.get(key,())) == 1:
+                    candidates.add(bases[key][0])
+            for c in candidates:
+                if c in ids:
+                    # A different explicit identifier cannot be silently ignored.
+                    if all(x == c or (c.startswith("00") and
+                                      x == _base_sscc(c)) for x in ids):
                         hits.append(c)
-                if len(hits) == 1:
-                    matches[hits[0]].append(row)
-            for c in batch:
-                rows_c = matches[c]
-                self._cache[c] = (self._state(c, rows_c[0]) if len(rows_c) == 1 else
-                                  self._state(c, None, reason=(
-                                      "Неоднозначный ответ True API" if len(rows_c) > 1 else
-                                      "Ответ не сопоставлен с КИЗ или транспортной упаковкой")))
-        return {code: self._cache[code] for code in normalized}
+                elif (c.startswith("00") and len(c) > 20 and
+                      len(bases.get(_base_sscc(c), [])) == 1 and
+                      ids and all(x == _base_sscc(c) for x in ids)):
+                    # Unique base-only SSCC response to one extended barcode.
+                    hits.append(c)
+            if len(hits) == 1:
+                matches[hits[0]].append(row)
+        for c in batch:
+            rows_c = matches[c]
+            self._cache[c] = (self._state(c, rows_c[0]) if len(rows_c) == 1 else
+                              self._state(c, None, reason=(
+                                  "Неоднозначный ответ True API" if len(rows_c) > 1 else
+                                  "Ответ не сопоставлен с КИЗ или транспортной упаковкой")))
 
     def check_code(self, code):
         code = clean_code(code)
@@ -605,7 +708,7 @@ class TrueApiReader:
 
     @staticmethod
     def _mark(result, code, state, parent, path):
-        result.marks.append(dict(km=code, gtin=state.gtin, status=state.status,
+        result.marks.append(dict(km=code, gtin=code[2:16], product=state.product, status=state.status,
             status_ru=state.status_ru, owner_inn=state.owner_inn, owner_name=state.owner_name,
             parent_sscc=parent, path=path, verified=state.status not in (None, "NOT_FOUND"),
             note=state.note))
