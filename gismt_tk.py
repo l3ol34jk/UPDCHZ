@@ -423,6 +423,10 @@ def build_gismt_panel(parent):
                 if available>=up+sash and lower_group.winfo_height()<low_effective:
                     x,_=panes.sash_coord(0)
                     panes.sash_place(0,x,max(up,available-low_effective-sash))
+            elif upper.winfo_height()<up and available>=up+sash:
+                # Restore the editor's viewport when leaving compact history.
+                x,_=panes.sash_coord(0)
+                panes.sash_place(0,x,up)
     def limit_sash(event=None):
         nonlocal limit_job
         if limit_job is None:

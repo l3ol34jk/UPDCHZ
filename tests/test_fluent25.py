@@ -199,7 +199,7 @@ class Fluent25(unittest.TestCase):
                     buttons['Статусы КИЗ / КИТУ'].invoke()
                     root.update()
                     test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Selected.Tab.TButton')
-                    test.assertTrue(entry.winfo_ismapped())
+                    until(lambda:entry.winfo_ismapped() and entry.winfo_height()>10)
                     test.assertTrue(buttons['Сохранить в Excel'].instate(['!disabled']))
                     from status_panel import StatusPanel
                     status_panel=next(w for w in items if isinstance(w,StatusPanel))
