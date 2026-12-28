@@ -310,11 +310,23 @@ def build_gismt_panel(parent):
     show_history_message('Добавьте КИЗ или КИТУ и нажмите «Проверить коды».')
     mode = 'status'
     visible = 'status'
+    compact_history=False
     totals = [0]*8
     def paint(event=None):
         chart.set_totals(totals)
     def show_panel(view):
-        nonlocal visible
+        nonlocal visible,compact_history
+        # On short desktops history itself is the priority. The KIZ list and
+        # shipment option remain intact and return on the Status/Journal tab.
+        compact=view=='history' and win.maxsize()[1]<780
+        if compact!=compact_history:
+            compact_history=compact
+            if compact:
+                editor.pack_forget()
+                options.pack_forget()
+            else:
+                options.pack(after=fields,fill='x',pady=(0,4))
+                editor.pack(fill='both',expand=True)
         if visible != view:
             {'status':chart,'log':log,'history':history_panel}[visible].pack_forget()
             {'status':chart,'log':log,'history':history_panel}[view].pack(fill='both',expand=True)
@@ -326,7 +338,11 @@ def build_gismt_panel(parent):
                 if visible=='history' and panes.winfo_ismapped():
                     x,y=panes.sash_coord(0)
                     available=panes.winfo_height()
-                    panes.sash_place(0,x,max(upper_minimum(),available-lower_minimum()-35))
+                    up=upper_minimum()
+                    lo=min(lower_minimum(),max(1,available-up-int(panes.cget('sashwidth'))))
+                    panes.paneconfigure(upper,minsize=up)
+                    panes.paneconfigure(lower_group,minsize=lo)
+                    panes.sash_place(0,x,max(up,available-lo-35))
             panes.after_idle(fit_table)
         toggle.configure(text='Вернуться' if view == 'log' else 'Журнал')
 
@@ -364,6 +380,8 @@ def build_gismt_panel(parent):
     margin = max(0,log.winfo_reqheight()-rows*line)
     def upper_minimum():
         # Fixed controls, all pack margins, and two visible text lines.
+        if compact_history:
+            return sum(w.winfo_reqheight() for w in (title,fields,tools))+30
         return sum(w.winfo_reqheight() for w in (title,fields,options,tools))+(line if visible=='history' else 2*line)+39
     def lower_minimum():
         # Reserve font-aware rows even when the status card is temporarily hidden.
@@ -710,7 +728,7 @@ def build_gismt_panel(parent):
                 history_table.show_rows(rows)
             current_status.set_notice('История недоступна для сопоставления.' if error else
                                       history_notice(mark.get('status') if mark else None,rows))
-            history_panel.after_idle(limit_sash)
+            history_panel.after_idle(lambda: show_panel('history') if visible=='history' else limit_sash())
             bar.configure(value=100)
             status.set(error or f'Доступных событий: {len(rows)}. Статусы и Excel сохранены.')
         show_history_message('Запрашиваю доступную историю КИЗ…')

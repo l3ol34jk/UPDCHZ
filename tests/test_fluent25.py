@@ -139,7 +139,16 @@ class Fluent25(unittest.TestCase):
                     buttons['История движения КИЗ'].invoke()
                     table=next(w for w in items if isinstance(w,HistoryTable))
                     until(lambda:len(table.rows)==4)
-                    until(lambda:len(table.row_bounds)==4)
+                    try:
+                        until(lambda:len(table.row_bounds)==4)
+                    except AssertionError:
+                        panes_now=next(w for w in items if isinstance(w,tk.PanedWindow))
+                        print('HISTORY LAYOUT EARLY',root.winfo_geometry(),root.minsize(),root.maxsize(),
+                              panes_now.winfo_height(),panes_now.sash_coord(0),
+                              [(p,panes_now.panecget(p,'minsize'),root.nametowidget(p).winfo_height())
+                               for p in panes_now.panes()],
+                              table.winfo_geometry(),table.canvas.winfo_geometry())
+                        raise
                     root.update_idletasks()
                     test.assertEqual([r.number for r in table.rows],['—','—','001234','005678'])
                     from history_status import CurrentStatus
@@ -190,6 +199,7 @@ class Fluent25(unittest.TestCase):
                     buttons['Статусы КИЗ / КИТУ'].invoke()
                     root.update()
                     test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Selected.Tab.TButton')
+                    test.assertTrue(entry.winfo_ismapped())
                     test.assertTrue(buttons['Сохранить в Excel'].instate(['!disabled']))
                     from status_panel import StatusPanel
                     status_panel=next(w for w in items if isinstance(w,StatusPanel))
