@@ -95,7 +95,7 @@ class Shipments(unittest.TestCase):
             self.assertEqual(s['F3'].value,'DEMO-1')
             self.assertEqual(s['G3'].value.date().isoformat(),'2026-12-10')
             self.assertEqual(s['H3'].value,'ООО «Демо»')
-            self.assertEqual(book['Без УПД']['F3'].value,'Не найден')
+            self.assertEqual(book['Без УПД']['F3'].value,'Сведения об отгрузках отсутствуют')
             self.assertEqual(s['H3'].border.bottom.style,'medium')
             self.assertEqual(s['E3'].border.bottom.style,'medium')
             self.assertEqual(s['E4'].border.bottom.style,'thin')

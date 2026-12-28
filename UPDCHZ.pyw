@@ -668,13 +668,13 @@ def export(folder, output=None, warn=warn, selected=None, progress=None, on_save
 
 
 def setup_windows(root):
-    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.6.exe."""
+    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.7.exe."""
     import base64
     import subprocess
 
     folder = Path(os.environ["LOCALAPPDATA"]) / "UPDCHZ"
     folder.mkdir(parents=True, exist_ok=True)
-    icon = folder / "UPDCHZ_v2.6.ico"
+    icon = folder / "UPDCHZ_v2.7.ico"
     data = base64.b64decode(ICON_DATA)
     if not icon.exists() or icon.read_bytes() != data:
         icon.write_bytes(data)
@@ -682,7 +682,7 @@ def setup_windows(root):
     root.iconbitmap(default=str(icon))
 
     script = APP_PATH
-    marker = folder / "shortcut_v2.6.txt"
+    marker = folder / "shortcut_v2.7.txt"
     if marker.is_file() and marker.read_text(encoding="utf-8") == str(script):
         return
     env = dict(os.environ, UPD_SCRIPT=str(script), UPD_ICON=str(icon),
@@ -691,17 +691,17 @@ def setup_windows(root):
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$link = Join-Path $desktop 'UPDCHZ 2.6.lnk'
+$link = Join-Path $desktop 'UPDCHZ 2.7.lnk'
 $shortcut = $shell.CreateShortcut($link)
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.6.ico*')) {
+if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.7.ico*')) {
     $index = 2
     do {
-        $link = Join-Path $desktop ("UPDCHZ 2.6 ({0}).lnk" -f $index)
+        $link = Join-Path $desktop ("UPDCHZ 2.7 ({0}).lnk" -f $index)
         $index++
     } while (Test-Path -LiteralPath $link)
     $shortcut = $shell.CreateShortcut($link)
 }
-$shortcut.Description = 'UPDCHZ 2.6'
+$shortcut.Description = 'UPDCHZ 2.7'
 $shortcut.TargetPath = $env:UPD_SCRIPT
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $env:UPD_DIR
@@ -733,7 +733,7 @@ def window():
 
     if os.name == "nt":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.6")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.7")
     root = tk.Tk()
     font = ("Segoe UI", 10)
     from fluent_ui import install_fluent, button as make_button, skin_caption, SURFACE, INK
@@ -745,10 +745,10 @@ def window():
             setup_windows(root)
         except (OSError, KeyError, subprocess.SubprocessError, tk.TclError) as error:
             messagebox.showwarning("Оформление УПД",
-                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.6.exe.\n"
+                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.7.exe.\n"
                 + (str(error) if isinstance(error, (OSError, tk.TclError)) else type(error).__name__),
                 parent=root)
-    root.title("UPDCHZ 2.6 · УПД и проверка КМ")
+    root.title("UPDCHZ 2.7 · УПД и проверка КМ")
     root.after_idle(lambda: skin_caption(root))
     # Respect the work area: a longer history warning must never push the
     # footer below the bottom of a small monitor.
@@ -772,14 +772,6 @@ def window():
     extraction.pack(fill="x",pady=(0,5))
     status = tk.StringVar(value="Выберите УПД или добавьте коды для проверки ниже.")
     pool = ThreadPoolExecutor(max_workers=1)
-
-    def choose():
-        directory = filedialog.askdirectory(
-            parent=root, mustexist=True, title="Папка с УПД",
-            initialdir=str(APP_PATH.parent))
-        if not directory:
-            return
-        start(Path(directory))
 
     def choose_files():
         # Файловый диалог показывает документы и поддерживает множественный выбор.
@@ -834,7 +826,7 @@ def window():
             try:
                 status.set(job.result())
                 if saved:
-                    check_last.configure(command=lambda: load_upd(saved[0]))
+                    check_last.configure(command=lambda: open_upd(saved[0]))
                     check_last.configure(state="normal")
             except PermissionError as error:
                 status.set(f"Не удалось сохранить отчёт. Проверьте права на запись в папку {folder}. {error}")
@@ -862,7 +854,7 @@ def window():
     actions.pack(fill="x", pady=4)
     buttons = (
         make_button(actions,"Выбрать УПД / ZIP",command=choose_files,style="SoftGreen.TButton",icon="folder"),
-        make_button(actions,"Выгрузить всю папку",command=choose,icon="folder"),
+        make_button(actions,"Сравнение КМ",command=lambda: toggle_compare(),icon="compare"),
     )
     for button in buttons:
         button.pack(side="left", padx=2, fill="x",expand=True)
@@ -881,10 +873,34 @@ def window():
 
 
     from gismt_tk import build_gismt_panel
-    load_upd, remember, checking = build_gismt_panel(panel)
+    main_view = ttk.Frame(panel,style="Background.TFrame")
+    main_view.pack(fill="both",expand=True)
+    load_upd, remember, checking = build_gismt_panel(main_view)
+    comparison = None
+    in_compare = False
+    def toggle_compare():
+        nonlocal comparison,in_compare
+        if in_compare:
+            comparison.pack_forget()
+            main_view.pack(fill="both",expand=True)
+            in_compare=False
+            buttons[1].configure(text="Сравнение КМ")
+            return
+        if comparison is None:
+            from comparison_ui import ComparisonPanel
+            comparison=ComparisonPanel(panel)
+        main_view.pack_forget()
+        comparison.pack(fill="both",expand=True)
+        in_compare=True
+        buttons[1].configure(text="← Назад")
+
+    def open_upd(path):
+        if in_compare:
+            toggle_compare()
+        load_upd(path)
 
     def close():
-        if checking():
+        if checking() or (comparison is not None and comparison.busy):
             messagebox.showinfo("Проверка КМ", "Дождитесь окончания проверки.", parent=root)
             return
         remember()

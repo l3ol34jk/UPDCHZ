@@ -73,7 +73,7 @@ class Panel(unittest.TestCase):
                 until(lambda:not busy())
             wb = load_workbook(target)
             self.assertEqual(wb.active['A3'].value, KI1)
-            self.assertEqual(wb.active['F3'].value, 'Не найден')
+            self.assertEqual(wb.active['F3'].value, 'Сведения об отгрузках отсутствуют')
             wb.close()
             widgets['История движения КИЗ'].invoke()
             until(lambda:not busy())

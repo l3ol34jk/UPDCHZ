@@ -207,29 +207,36 @@ def build_gismt_panel(parent):
                            showhandle=False,opaqueresize=False,borderwidth=0,background=BASE)
     full(panes,4)
     upper = ttk.Frame(panes,style='Card.TFrame',padding=6)
-    title = ttk.Label(upper,text='Проверка КМ',style='Title.TLabel')
-    title.pack(fill='x',pady=(0,5))
+    compact_style = ttk.Style(win)
+    compact_style.configure('CompactTitle.TLabel',font=('Segoe UI',12,'bold'))
+    compact_style.configure('Compact.TLabel',font=('Segoe UI',9))
+    compact_style.configure('Compact.TCheckbutton',font=('Segoe UI',9),padding=0)
+    compact_style.configure('Compact.TEntry',padding=(4,1))
+    compact_style.configure('Compact.TCombobox',padding=(4,1))
+    compact_style.configure('Compact.TButton',font=('Segoe UI',9),padding=(6,1))
+    title = ttk.Label(upper,text='Проверка КМ',style='CompactTitle.TLabel')
+    title.pack(fill='x',pady=(0,2))
     fields = ttk.Frame(upper)
-    fields.pack(fill='x',pady=(0,4))
+    fields.pack(fill='x',pady=(0,2))
     fields.columnconfigure(3,weight=1)
     tax_var = tk.StringVar(master=win,value=load_inn())
     saved_label = tk.StringVar(master=win,value='ИНН сохранён' if tax_var.get() else '')
-    ttk.Label(fields,text='ИНН').grid(row=0,column=0,padx=4)
-    inn = ttk.Entry(fields,textvariable=tax_var,width=15)
+    ttk.Label(fields,text='ИНН',style='Compact.TLabel').grid(row=0,column=0,padx=4)
+    inn = ttk.Entry(fields,textvariable=tax_var,width=13,font=('Segoe UI',10),style='Compact.TEntry')
     inn.grid(row=0,column=1)
     clipboard(inn)
-    ttk.Label(fields,text='УКЭП').grid(row=0,column=2,padx=6)
-    combo = ttk.Combobox(fields,state='readonly',width=22)
+    ttk.Label(fields,text='УКЭП',style='Compact.TLabel').grid(row=0,column=2,padx=6)
+    combo = ttk.Combobox(fields,state='readonly',width=20,font=('Segoe UI',10),style='Compact.TCombobox')
     combo.grid(row=0,column=3,sticky='ew')
     lookup = tk.BooleanVar(master=win,value=False)
     cancel_lookup = threading.Event()
     options = ttk.Frame(upper)
-    options.pack(fill='x',pady=(0,4))
+    options.pack(fill='x',pady=(0,2))
     shipment_box = ttk.Checkbutton(options, text='Определить УПД отгрузки',
-                                   variable=lookup, command=lambda: invalidate())
+                                   variable=lookup, style='Compact.TCheckbutton', command=lambda: invalidate())
     shipment_box.pack(side='left',padx=4)
-    lookup_hint = ttk.Label(options,text='Отдельная вкладка Excel для каждого УПД',
-                            foreground=MUTED)
+    lookup_hint = ttk.Label(options,text='(№, дата, получатель в Excel) · Каждый УПД — отдельный лист Excel',
+                            foreground=MUTED,style='Compact.TLabel')
     lookup_hint.pack(side='left',padx=6)
     def stop_search():
         cancel_lookup.set()
@@ -325,7 +332,7 @@ def build_gismt_panel(parent):
                 editor.pack_forget()
                 options.pack_forget()
             else:
-                options.pack(after=fields,fill='x',pady=(0,4))
+                options.pack(after=fields,fill='x',pady=(0,2))
                 editor.pack(fill='both',expand=True)
         if visible != view:
             {'status':chart,'log':log,'history':history_panel}[visible].pack_forget()
@@ -462,6 +469,7 @@ def build_gismt_panel(parent):
     cached = None
     history_marks = {}
     sources = []
+    imported_crypto = 0
 
     for tag, color in [('ok','#10743C'),('warn','#986000'),('bad','#B42318')]:
         log.tag_configure(tag,foreground=color)
@@ -547,22 +555,25 @@ def build_gismt_panel(parent):
             results=[]
             for path in paths:
                 try:
-                    codes, errors, repeats = parse(cells(path, upd_only=upd_only))
+                    stats = {}
+                    codes, errors, repeats = parse(cells(path, upd_only=upd_only),stats)
                     imported = read_sources(path) if codes else []
-                    results.append((Path(path).name, codes, errors, repeats, imported, None))
+                    results.append((Path(path).name, codes, errors, repeats, imported, None, stats['removed'], '\n'.join(codes)))
                 except Exception as exc:
-                    results.append((Path(path).name, [], [], 0, [], str(exc)))
+                    results.append((Path(path).name, [], [], 0, [], str(exc), 0, ''))
             return results
         def loaded(results):
+            nonlocal imported_crypto
             # Controls stay disabled during I/O; only Tk's main thread inserts data.
             entry.configure(state='normal')
-            for name,codes,errors,repeats,imported,error in results:
+            for name,codes,errors,repeats,imported,error,removed,joined in results:
                 if error:
                     messagebox.showerror('Чтение файла',error,parent=win)
                     continue
                 if codes:
                     if upd_only:
                         sources.clear()
+                        imported_crypto = 0
                         entry.delete('1.0','end')
                     existing = {g.get('source_id'):g for g in sources}
                     for group in imported:
@@ -571,9 +582,10 @@ def build_gismt_panel(parent):
                             previous['codes'].update(group['codes'])
                         else:
                             sources.append(group)
-                    entry.insert('end', ('\n' if entry.index('end-1c')!='1.0' else '')+'\n'.join(codes))
+                    entry.insert('end', ('\n' if entry.index('end-1c')!='1.0' else '')+joined)
+                    imported_crypto += removed
                     invalidate()
-                write(f'{name}: добавлено {len(codes)}, повторов {repeats}, пропущено {len(errors)}', 'warn' if errors or repeats else 'ok')
+                write(f'{name}: добавлено {len(codes)}, повторов {repeats}, удалено криптохвостов {removed}, пропущено {len(errors)}', 'warn' if errors or repeats else 'ok')
                 if errors:
                     messagebox.showwarning('Пропущенные значения',
                         f'Пропущено: {len(errors)}. Первые примеры:\n'+'\n'.join(errors[:5]),parent=win)
@@ -596,31 +608,13 @@ def build_gismt_panel(parent):
             export_button.configure(state='disabled')
             status.set('Данные изменились. Проверьте коды заново.')
 
-    edit_job = None
-    def reconcile_sources():
-        nonlocal edit_job
-        if edit_job is not None:
-            entry.after_cancel(edit_job)
-            edit_job = None
-        if sources:
-            from gismt_sources import active_sources
-            codes = parse([entry.get('1.0','end-1c')])[0]
-            sources[:] = active_sources(sources,codes)
     def changed(event):
-        nonlocal edit_job
         if entry.edit_modified():
             entry.edit_modified(False)
             invalidate()
-            if edit_job is not None:
-                entry.after_cancel(edit_job)
-                edit_job=None
-            if sources:
-                edit_job=entry.after(350,reconcile_sources)
+            # Reconcile source membership once, on a background worker at check
+            # time; never parse the entire list on each edit or scroll.
             schedule_numbers()
-    def cancel_edit(event):
-        if edit_job is not None:
-            entry.after_cancel(edit_job)
-    entry.bind('<Destroy>',cancel_edit,add='+')
     def set_busy(active):
         nonlocal busy
         busy = active
@@ -683,7 +677,8 @@ def build_gismt_panel(parent):
                         status.set(failure)
                         write(value)
                     else:
-                        success(value)
+                        if success(value) is True:
+                            return
                     set_busy(False)
                     return
             except Empty:
@@ -760,7 +755,7 @@ def build_gismt_panel(parent):
                 'Не удалось сохранить Excel. Выберите другой файл и повторите сохранение.')
 
     def start():
-        nonlocal session, edit_job
+        nonlocal session
         if busy:
             return
         if mode == 'history' and cached is not None:
@@ -776,20 +771,30 @@ def build_gismt_panel(parent):
             if session is None or (session.inn,session.thumbprint)!=(tax,thumb):
                 session = AuthSession(tax,thumb,base_url=PROD)
             auth = session
-            codes, errors, repeats = parse([entry.get('1.0','end-1c')])
-            if not codes:
-                raise ValueError(errors[0] if errors else 'Добавьте КИЗ или транспортные упаковки.')
         except ValueError as exc:
             messagebox.showwarning('Проверка КМ',str(exc),parent=win)
+            return
+        raw_text = entry.get('1.0','end-1c')
+        search = lookup.get()
+        status.set('Подготовка кодов к проверке…')
+        def prepare():
+            from gismt_sources import active_sources
+            stats = {}
+            codes, errors, repeats = parse([raw_text],stats)
+            return codes, errors, repeats, active_sources(sources,codes), stats
+        # Chain the network phase after validation/confirmation without making
+        # the controls editable between the two background operations.
+        execute(prepare,lambda data: checked_input(data,auth,tax,search),
+                'Не удалось подготовить коды.')
+
+    def checked_input(data,auth,tax,search):
+        codes, errors, repeats, source_snapshot, stats = data
+        if not codes:
+            messagebox.showwarning('Проверка КМ',errors[0] if errors else 'Добавьте КИЗ или транспортные упаковки.',parent=win)
             return
         if errors and not messagebox.askyesno('Проверка КМ',
                 '\n'.join(errors[:3])+f'\nПропустить {len(errors)} и проверить {len(codes)}?',parent=win):
             return
-        from gismt_sources import active_sources
-        if edit_job is not None:
-            entry.after_cancel(edit_job)
-            edit_job=None
-        source_snapshot = active_sources(sources, codes)
         sources[:] = source_snapshot
         invalidate()
         entry.edit_modified(False)
@@ -798,12 +803,13 @@ def build_gismt_panel(parent):
         log.delete('1.0','end')
         log.configure(state='disabled')
         status.set(f'Вход в ГИС МТ. Уникальных кодов: {len(codes)}')
-        search = lookup.get()
         cancel_lookup.clear()
         def completed(report):
             nonlocal cached
             cached = (report,tax)
             write(list(summary_parts(report,repeats,len(errors))))
+            write(f'Загружено: {stats["loaded"]}. Удалено криптохвостов перед проверкой: {stats["removed"]}. '
+                  f'При добавлении файлов с момента очистки: {imported_crypto}. Готово к проверке: {len(codes)}.', 'ok')
             from gismt_outline import tone
             from collections import Counter
             counts=Counter(tone(m['status']) for m in report.marks)
@@ -836,6 +842,7 @@ def build_gismt_panel(parent):
                 win.after_idle(fetch_selected_history)
         execute(lambda: check_worker(auth,codes,errors,search,source_snapshot),completed,
                 'Проверка прервана. Подробности в журнале.')
+        return True
 
     def load_upd(path):
         if busy:
@@ -846,9 +853,11 @@ def build_gismt_panel(parent):
             return
         add_files([path], upd_only=True)
 
-    find = button(fields,'Найти УКЭП',command=refresh,icon='search')
+    find = button(fields,'Найти УКЭП',command=refresh,icon='search',style='Compact.TButton')
     find.grid(row=0,column=4,padx=4)
     def clear_codes():
+        nonlocal imported_crypto
+        imported_crypto = 0
         sources.clear()
         entry.delete('1.0','end')
         invalidate()

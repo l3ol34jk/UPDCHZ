@@ -11,7 +11,7 @@ from report_names import shipment_groups, shipment_key
 
 from gismt_outline import tone
 
-TITLE = 'UPDCHZ 2.6   /   Проверка КМ'
+TITLE = 'UPDCHZ 2.7   /   Проверка КМ'
 HEADERS = ('КИЗ', 'Артикул', 'Наименование товара', 'Статус КМ',
            'Текущий владелец', '№ УПД от нас', 'Дата УПД', 'Кому отгрузили')
 WIDTHS = (43, 19, 40, 23, 31, 26, 17, 31)
@@ -105,7 +105,7 @@ def render(sheet, records, text_cell, packages, caption=None, show_paths=False):
     def styles(bg,fg,bold):
         return PatternFill('solid',fgColor=bg),Font(name='Calibri',size=11,bold=bold,color=fg)
 
-    def write(values, *, different=False, warning=False, package=False, state=None):
+    def write(values, *, different=False, warning=False, package=False, state=None, missing=False):
         nonlocal row
         row += 1
         height = 22
@@ -123,6 +123,8 @@ def render(sheet, records, text_cell, packages, caption=None, show_paths=False):
                 bg = 'CFDEEC'
             if i == 4:
                 fg = {'ok':'087338', 'warn':'996000', 'bad':'B42223'}[tone(state)]
+            if i == 6 and missing and not warning:
+                fg, bg = '536779', 'F3F4F6'
             if i == 6 and warning:
                 fg, bg = '894100', 'FFE6A5'
             if different and i in (5, 8):
@@ -148,14 +150,14 @@ def render(sheet, records, text_cell, packages, caption=None, show_paths=False):
             if shipment.correction:
                 number += ' (испр. ' + shipment.correction + ')'
             if notes:
-                number += '\n' + ', '.join(notes)
+                number += '\nТребуется уточнение'
             write((*prefix, number, date.fromisoformat(shipment.date),
                    shipment.buyer or shipment.inn, *([' → '.join(mark['path'])] if show_paths else [])),
                   different=mismatch(owner, shipment.inn), warning=bool(notes),
                   state=mark['status'])
         else:
-            write((*prefix, ', '.join(notes) or 'Не найден', None, None, *([' → '.join(mark['path'])] if show_paths else [])),
-                  warning=True, state=mark['status'])
+            write((*prefix, 'Требуется уточнение' if notes else 'Сведения об отгрузках отсутствуют', None, None, *([' → '.join(mark['path'])] if show_paths else [])),
+                  warning=bool(notes), missing=True, state=mark['status'])
     sheet.auto_filter.ref = f'A2:{get_column_letter(len(headers))}{max(2, sheet.max_row)}'
     # Keep package counts, their current paths and re-import available, outside the filter.
     if packages:

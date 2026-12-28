@@ -33,6 +33,9 @@ def _icon(root, name, color):
     if name=='folder':
         poly((2,14),(2,4),(7,4),(9,6),(15,6),(15,14),(2,14))
         line(3,8,14,8)
+    elif name=='compare':
+        poly((2,6),(15,6),(11,2))
+        poly((15,12),(2,12),(6,16))
     elif name=='search':
         poly((6,2),(10,2),(13,5),(13,9),(10,12),(6,12),(3,9),(3,5),(6,2))
         line(11,11,16,16,2)
@@ -133,7 +136,7 @@ def install_fluent(root,style=None):
                                    ('!disabled','#FFFFFF' if primary else INK)])
     root._fluent_images=images
     root._fluent_icons={}
-    for key in ('folder','search','excel','clear','log','play'):
+    for key in ('folder','search','excel','clear','log','play','compare'):
         root._fluent_icons[key]=_icon(root,key,'#FFFFFF' if key=='play' else '#234B61')
     # Maintain a dedicated rounded progress surface without a third-party widget.
 

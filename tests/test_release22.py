@@ -58,7 +58,7 @@ class Tabs(unittest.TestCase):
         self.assertEqual([x.value for x in wb['00001']['A'][2:]],[KI1,KI2])
         self.assertEqual([x.value for x in wb['00002']['A'][2:]],[KI1])
         self.assertEqual(wb['Без УПД']['A3'].value, KI3)
-        self.assertEqual(wb['Без УПД']['F3'].value,'Нет доступа')
+        self.assertEqual(wb['Без УПД']['F3'].value,'Требуется уточнение')
         self.assertEqual(parse(cells(self.target)),([KI1,KI2,KI3],[],0))
 
     def test_same_number_different_documents_and_buyers(self):

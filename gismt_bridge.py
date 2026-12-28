@@ -42,13 +42,21 @@ class RequestError(GisMtError):
         super().__init__(f"True API вернул HTTP {status}")
 
 
-def clean_code(code: str) -> str:
-    """Normalize standard GS1 prefixes; keep optional SSCC AI fields intact."""
+# Recognize only a complete 91/92 tail after a bounded serial. Do not cut
+# at a literal "91" inside an ordinary serial. A 44/88-character signature
+# is checked structurally, not cryptographically.
+_CRYPTO = re.compile(r"91[A-Za-z0-9]{4}\x1d?92([A-Za-z0-9+/]+={0,2})\Z")
+_BRACKET_CRYPTO = re.compile(r"\(91\)[A-Za-z0-9]{4}\(92\)([A-Za-z0-9+/]+={0,2})\Z")
+_BRACKET_93 = re.compile(r"\(93\)[A-Za-z0-9+/]{4}\Z")
+
+
+def normalize_code(code: str) -> tuple[str, bool]:
+    """Return canonical identification code and whether a crypto tail was removed."""
     if not isinstance(code, str):
         raise ValueError("Код должен быть строкой (не числом Excel).")
     if re.search(r"[А-Яа-яЁё]", code):
         raise ValueError("SFM-SCAN-041: кириллица в коде; переключите раскладку на EN.")
-    value = code.strip().replace("<GS>", GS).replace("\\x1d", GS)
+    value = code.strip().replace("<GS>", GS).replace("[GS]", GS).replace("\\x1d", GS)
     if value.startswith(("]d2", "]C1")):
         value = value[3:]
     if value.startswith("(00)"):
@@ -65,17 +73,39 @@ def clean_code(code: str) -> str:
                          for i, d in enumerate(reversed(digits[:17])))) % 10
         if int(digits[-1]) != expected:
             raise ValueError("Неверная контрольная цифра транспортной упаковки по GS1 Mod10.")
-        return value  # DO NOT trim extended GS1-128 including AI 20/22.
-    if value.startswith("01"):
-        if len(value) < 19 or not re.fullmatch(r"[0-9]{14}", value[2:16]) or value[16:18] != "21":
-            raise ValueError("КИ должен начинаться с 01 + GTIN14 + 21 + серийный номер.")
-        serial = value[18:].split(GS)[0]
-        if not serial:
-            raise ValueError("КИ не содержит серийный номер.")
-        if len(serial) > 20:
-            raise ValueError("Серийный номер КИ длиннее 20 символов.")
-        return "01" + value[2:16] + "21" + serial
-    raise ValueError("Поддерживаются только КИЗ (01) и Транспортные упаковки (00).")
+        return value, False
+    if not value.startswith("01"):
+        raise ValueError("Поддерживаются только КИЗ (01) и Транспортные упаковки (00).")
+    if len(value) < 19 or not re.fullmatch(r"[0-9]{14}", value[2:16]) or value[16:18] != "21":
+        raise ValueError("КИ должен начинаться с 01 + GTIN14 + 21 + серийный номер.")
+    body = value[18:]
+    serial, sep, remainder = body.partition(GS)
+    removed = bool(sep and remainder.startswith(("91", "93", "(91)", "(93)")))
+    # Some scanners omit the FIRST GS but preserve the key/signature separator.
+    # A full recognizable suffix must begin within the maximum serial length.
+    if len(serial) > 20 or (sep and remainder.startswith("92")) or (code.lstrip().startswith(("(01)", "]d2(01)", "]C1(01)")) and "(" in serial):
+        candidates = set()
+        for pos in range(1, min(20, len(body)-1)+1):
+            if GS in body[:pos]:
+                break
+            tail = body[pos:]
+            m = _CRYPTO.fullmatch(tail) or _BRACKET_CRYPTO.fullmatch(tail)
+            if (m and len(m[1]) in (44,88)) or _BRACKET_93.fullmatch(tail):
+                candidates.add(body[:pos])
+        if len(candidates)==1:
+            serial = candidates.pop()
+            removed = True
+        elif len(candidates)>1 or (sep and remainder.startswith('92')):
+            raise ValueError("Неоднозначная граница криптохвоста.")
+    if not serial:
+        raise ValueError("КИ не содержит серийный номер.")
+    if len(serial) > 20:
+        raise ValueError("Серийный номер КИ длиннее 20 символов; криптохвост не распознан.")
+    return value[:18] + serial, removed
+
+
+def clean_code(code: str) -> str:
+    return normalize_code(code)[0]
 
 
 def _base_sscc(code: str) -> str | None:
@@ -563,7 +593,12 @@ class TrueApiReader:
                     time.sleep(delay)
                 continue
             if missing_ok and reply.status_code == 404:
-                return []
+                try:
+                    error = reply.json()
+                    if isinstance(error, dict) and error.get("error_message") == "Не найдены операции по запрашиваемому КИ":
+                        return []
+                except (ValueError, TypeError):
+                    pass
             if reply.status_code >= 400:
                 raise RequestError(reply.status_code)
             reply.raise_for_status()

@@ -214,6 +214,75 @@ class Fluent25(unittest.TestCase):
                     for label in status_panel.counts:
                         test.assertLessEqual(label.winfo_rooty()+label.winfo_height(),
                                              status_panel.winfo_rooty()+status_panel.winfo_height())
+                    # 2.7: same window, one switching button and exact state retention.
+                    test.assertIn('Сравнение КМ',buttons)
+                    test.assertNotIn('Выгрузить всю папку',buttons)
+                    original=entry.get('1.0','end-1c')
+                    buttons['Сравнение КМ'].invoke()
+                    root.update()
+                    from comparison_ui import ComparisonPanel
+                    view=next(w for w in walk(root) if isinstance(w,ComparisonPanel))
+                    test.assertTrue(view.winfo_ismapped())
+                    test.assertFalse(entry.winfo_ismapped())
+                    test.assertEqual(buttons['Сравнение КМ'].cget('text'),'← Назад')
+                    test.assertEqual(sum(isinstance(w,ttk.Button) and w.cget('text')=='← Назад' for w in walk(root)),1)
+                    # Preview is bounded even when the real input is much larger.
+                    from comparison import from_text
+                    view.work(lambda:view.sides[0].merge(from_text(
+                        '\n'.join('010123456789012821DEMO%06d'%i for i in range(10000)))),
+                        lambda _:view._loaded(0),'Тест загрузки')
+                    ticks=[]
+                    root.after(5,lambda:ticks.append(True))
+                    until(lambda:not view.busy)
+                    until(lambda:bool(ticks))
+                    test.assertEqual(len(view.sides[0].codes),10000)
+                    test.assertLessEqual(int(view.editors[0].index('end-1c').split('.')[0]),view.PREVIEW+1)
+                    view.clear(0)
+                    # Exercise both clipboard and multi-sheet file import with
+                    # the actual main thread; never use a real code or certificate.
+                    from openpyxl import Workbook,load_workbook
+                    from tempfile import TemporaryDirectory
+                    with TemporaryDirectory() as work:
+                        path=Path(work)/'demo.xlsx'
+                        wb=Workbook()
+                        wb.active.title='DEMO-1'
+                        wb.active.append(['КИЗ'])
+                        wb.active.append([KI1])
+                        sheet=wb.create_sheet('DEMO-2')
+                        sheet.append(['КИЗ']);sheet.append([KI2]);wb.save(path);wb.close()
+                        view.import_files(0,{str(path):['DEMO-1','DEMO-2']})
+                        until(lambda:not view.busy)
+                        root.clipboard_clear()
+                        root.clipboard_append(KI1+'\n010123456789012821DEMO-OTHER')
+                        view.paste(1)
+                        until(lambda:not view.busy)
+                        view.run()
+                        until(lambda:not view.busy)
+                        test.assertEqual([m.cget('text') for m in view.metrics],['1','1','1'])
+                        test.assertTrue(view.save_button.instate(['!disabled']))
+                        for control in (view.run_button,view.save_button):
+                            test.assertTrue(control.winfo_ismapped())
+                            test.assertLessEqual(control.winfo_rooty()+control.winfo_height(),
+                                                 root.winfo_rooty()+root.winfo_height())
+                        output=Path(work)/'compare.xlsx'
+                        with patch('comparison_ui.filedialog.asksaveasfilename',return_value=str(output)):
+                            view.save()
+                            until(lambda:not view.busy)
+                        wb=load_workbook(output);test.assertEqual(wb.active.max_row,6);wb.close()
+                        preview=os.getenv('UPDCHZ_COMPARE_PREVIEW')
+                        if preview and sys.platform=='win32':
+                            try:
+                                _capture(root,Path(preview))
+                            except Exception as exc:
+                                print('Optional comparison preview unavailable:',type(exc).__name__,exc)
+                    buttons['Сравнение КМ'].invoke()
+                    until(lambda:entry.winfo_ismapped() and entry.winfo_height()>10)
+                    test.assertEqual(entry.get('1.0','end-1c'),original)
+                    test.assertTrue(buttons['Сохранить в Excel'].instate(['!disabled']))
+                    buttons['Сравнение КМ'].invoke()
+                    root.update()
+                    test.assertEqual(len(view.sides[0].codes),2)
+                    test.assertTrue(view.save_button.instate(['!disabled']))
                 finally:
                     root.update_idletasks()
                     root.destroy()

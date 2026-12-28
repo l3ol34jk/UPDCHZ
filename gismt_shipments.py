@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 import re
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from gismt_bridge import clean_code, GisMtError, RequestError
 
@@ -76,6 +76,10 @@ class ShipmentLookup:
         self.base = reader.auth.base_url
         self.inn = reader.auth.inn
         self.stop = ''
+        self.diagnostics = set()
+        # Cache terminal per-resource failures only within this run. Transient
+        # service failures still follow the existing retry and stop policy.
+        self.failures = OrderedDict()
         self.history_cache = history_cache if history_cache is not None else OrderedDict()
         # Scope caches to this check, never to the session, user or disk.
         self.document = lru_cache(maxsize=128)(self._document)
@@ -134,7 +138,7 @@ class ShipmentLookup:
         page = 1
         seen = 0
         while True:
-            data = self.request(f'{path}?body=true&limit={PAGE}&pageNumber={page}', get=True)
+            data = self.request(f'{path}?body=true&limit={PAGE}&pageNumber={page}&'+urlencode({'pg': self.reader.pg}), get=True)
             rows = _rows(data if isinstance(data, list) else [data])
             if len(rows) != 1 or rows[0].get('number') != key:
                 raise ValueError('Неоднозначный ответ по документу')
@@ -187,13 +191,25 @@ class ShipmentLookup:
         pending = {}
         checked = set()
 
-        def guarded(fn, arg, fallback):
+        def guarded(fn, arg, fallback, stage):
+            cache_key = (stage, arg)
+            if cache_key in self.failures:
+                self.failures.move_to_end(cache_key)
+                issues.add(self.failures[cache_key])
+                return fallback
             try:
                 return fn(arg)
             except RequestError as exc:
-                issues.add('Нет доступа' if exc.status == 403 else f'Ошибка HTTP {exc.status}')
+                note = 'Нет доступа' if exc.status == 403 else f'Ошибка HTTP {exc.status}'
+                issues.add(note)
+                self.diagnostics.add(f'{stage}: HTTP {exc.status}')
+                if exc.status in (403,404):
+                    self.failures[cache_key] = note
+                    if len(self.failures)>8192:
+                        self.failures.popitem(last=False)
             except (GisMtError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
                 issues.add(self.stop or 'Неполные данные')
+                self.diagnostics.add(f'{stage}: не удалось подтвердить сведения')
             return fallback
 
         def visit(current, chain, left=None, right=None):
@@ -214,7 +230,7 @@ class ShipmentLookup:
                     if (stamp and left < stamp and (not right or stamp < right)
                             and current in doc.codes):
                         found[key] = (group, doc.shipment)
-            events = guarded(self.history, current, ())
+            events = guarded(self.history, current, (), "История движения (5.2)")
             for event in events:
                 if self.stop:
                     issues.add(self.stop)
@@ -232,7 +248,7 @@ class ShipmentLookup:
                     issues.add('Проверьте время вложения')
                 if left and (stamp <= left or (right and stamp >= right)):
                     continue
-                doc = guarded(self.document, key, None)
+                doc = guarded(self.document, key, None, "Получение УПД (6.3)")
                 if not doc:
                     continue
                 s = doc.shipment
@@ -256,7 +272,7 @@ class ShipmentLookup:
                     pending[key] = (stamp, group, doc)
 
             # A unit sold on its own may also have an earlier sale inside a box.
-            changes = guarded(self.links, current, [])
+            changes = guarded(self.links, current, [], "История агрегирования (5.4)")
             for i, (start, action, parent) in enumerate(changes):
                 if action != 'AGGREGATION':
                     if action not in ('DISAGGREGATION', 'AUTODISAGGREGATED', 'AUTODISAGGREGATION'):
@@ -287,6 +303,7 @@ def lookup_shipments(reader, report, progress, cancelled=lambda: False):
     report.shipments_enabled = True
     count, partial = 0, 0
     size = len(report.marks)
+    last_update = 0.0
     try:
         for index, mark in enumerate(report.marks, 1):
             if cancelled():
@@ -297,13 +314,17 @@ def lookup_shipments(reader, report, progress, cancelled=lambda: False):
                 mark['shipments'], mark['shipment_notes'] = lookup.resolve(mark['km'])
             count += bool(mark['shipments'])
             partial += bool(mark['shipment_notes'])
-            if index == size or not lookup.stop:
+            now = time.monotonic()
+            if index == size or (not lookup.stop and now-last_update>=.1):
+                last_update=now
                 progress(f'{index*100//size}%  ·  Поиск УПД  ·  {index} из {size}  ·  КИЗ с УПД: {count}')
     finally:
         for cache in (lookup.history, lookup.document, lookup.links):
             cache.cache_clear()
     report.shipment_count = count
     report.elapsed = getattr(report, 'elapsed', 0) + time.monotonic() - start
+    for message in sorted(lookup.diagnostics):
+        report.warnings.append(message)
     if partial:
         report.warnings.insert(0, f'УПД требуют сверки или поиск неполный: {partial} КИЗ. См. столбец F.')
     if lookup.stop:

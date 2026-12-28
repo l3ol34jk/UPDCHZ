@@ -3,7 +3,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from gismt_bridge import clean_code, STATUS_RU, GisMtError, RequestError
 from gismt_shipments import ShipmentLookup, _when, _str, _rows, UPD, FIX
@@ -91,7 +91,7 @@ def _transfer(lookup, key):
     if not key or key in ('.','..') or len(key) > 1024:
         raise ValueError('Некорректный ID документа')
     path = '/api/v4/true-api/doc/' + quote(key, safe='') + '/info'
-    data = lookup.request(path + '?body=true&limit=1&pageNumber=1', get=True)
+    data = lookup.request(path + '?body=true&limit=1&pageNumber=1&' + urlencode({'pg':lookup.reader.pg}), get=True)
     rows = _rows(data if isinstance(data, list) else [data])
     if len(rows) != 1 or rows[0].get('number') != key:
         raise ValueError('Ответ не соответствует ID документа')

@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 from openpyxl import load_workbook
-from gismt_bridge import HierarchyResult, clean_code
+from gismt_bridge import HierarchyResult, normalize_code
 
 
 def cells(path, upd_only=False):
@@ -73,8 +73,9 @@ def cells(path, upd_only=False):
         raise ValueError('Выберите XLSX, XLSM, XLS или TXT.')
 
 
-def parse(values):
+def parse(values, stats=None):
     codes, errors, repeats = {}, [], 0
+    removed = 0
     for value in values:
         if isinstance(value, (int, float)) and abs(value) >= 10**14:
             errors.append('Длинное число в Excel. Загрузите исходный код в текстовом формате.')
@@ -85,14 +86,17 @@ def parse(values):
             if not raw or raw.lower() in ('киз','киту','sscc','иденттрансупак','км'):
                 continue
             try:
-                code = clean_code(raw)
+                code, trimmed = normalize_code(raw)
                 if code.startswith('00') and not re.fullmatch(r'[0-9]{20}[0-9\x1d]*', code):
                     raise ValueError('Недопустимый формат транспортной упаковки.')
+                removed += int(trimmed)
                 if code in codes:
                     repeats += 1
                 codes[code] = None
             except ValueError as exc:
                 errors.append(f'{raw[:90]} — {exc}')
+    if stats is not None:
+        stats.update(removed=removed, loaded=len(codes)+repeats+len(errors))
     return list(codes), errors, repeats
 
 

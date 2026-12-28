@@ -32,7 +32,7 @@ class LargeReport(unittest.TestCase):
                 self.assertEqual(set(actual),set(codes))
                 self.assertFalse(errors or repeats)
                 self.assertEqual(len(report.marks),size)
-                print(f'2.6 synthetic {size}: check={checked-before:.3f}s export={exported-checked:.3f}s')
+                print(f'2.7 synthetic {size}: check={checked-before:.3f}s export={exported-checked:.3f}s')
 
 
 @unittest.skipUnless(sys.platform=='win32' or os.environ.get('DISPLAY'),'Tk display required')

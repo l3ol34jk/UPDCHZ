@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 from fluent_ui import BASE, SURFACE, INK, MUTED, BORDER, GREEN, button, skin_caption
 
-VERSION = '2.6'
+VERSION = '2.7'
 AUTHOR = 'Потапов Владимир'
 EMAIL = 'potapovtlt@yandex.ru'
 TELEGRAM = '+7 916 215-04-43'
