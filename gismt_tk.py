@@ -370,8 +370,8 @@ def build_gismt_panel(parent):
         base = modes.winfo_reqheight()+chart.winfo_reqheight()+15
         if visible=='history':
             base=max(base,modes.winfo_reqheight()+chooser.winfo_reqheight()+
-                     current_status.winfo_reqheight()+history_table.header.winfo_reqheight()+2*max(32,line+16)+
-                     history_table.footer.winfo_reqheight()+35)
+                     current_status.winfo_reqheight()+history_table.header.winfo_reqheight()+max(85,2*(line+16))+
+                     history_table.footer.winfo_reqheight()+44)
         return base
     panes.add(upper,minsize=upper_minimum(),stretch='always')
     panes.add(lower_group,minsize=lower_minimum(),height=min(350,max(165,rows*line+margin+35)),stretch='never')
@@ -385,11 +385,22 @@ def build_gismt_panel(parent):
                 panes.paneconfigure(widget,minsize=needed)
         # Entire window: fixed chrome plus both guaranteed pane minima.
         if panes.winfo_ismapped():
-            overhead=max(0,win.winfo_height()-panes.winfo_height())
+            available=panes.winfo_height()
+            sash=int(panes.cget('sashwidth'))
+            overhead=max(0,win.winfo_height()-available)
             width, height = win.minsize()
-            minimum=overhead+up+lo+int(panes.cget('sashwidth'))+4
+            minimum=overhead+up+lo+sash+4
             if height!=minimum:
                 win.minsize(width,minimum)
+            if visible=='history':
+                # A non-stretching lower pane retains its old sash position after
+                # a new warning wraps. Reposition explicitly once the new minimum
+                # is known, rather than allowing the scrolling table to collapse.
+                if win.winfo_height()<minimum:
+                    win.geometry(f'{win.winfo_width()}x{minimum}')
+                if available>=up+lo+sash and lower_group.winfo_height()<lo:
+                    x,_=panes.sash_coord(0)
+                    panes.sash_place(0,x,max(up,available-lo-sash))
     def limit_sash(event=None):
         nonlocal limit_job
         if limit_job is None:
@@ -695,7 +706,7 @@ def build_gismt_panel(parent):
                 history_table.show_rows(rows)
             current_status.set_notice('История недоступна для сопоставления.' if error else
                                       history_notice(mark.get('status') if mark else None,rows))
-            limit_sash()
+            history_panel.after_idle(limit_sash)
             bar.configure(value=100)
             status.set(error or f'Доступных событий: {len(rows)}. Статусы и Excel сохранены.')
         show_history_message('Запрашиваю доступную историю КИЗ…')

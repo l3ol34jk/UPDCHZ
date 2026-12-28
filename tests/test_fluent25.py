@@ -147,7 +147,17 @@ class Fluent25(unittest.TestCase):
                     test.assertIn('Выбыл из оборота',banner.state.cget('text'))
                     test.assertIn('не отражает текущий статус',banner.notice.cget('text'))
                     test.assertEqual(banner.state.cget('background'),'#FDE1DE')
-                    until(lambda:table.canvas.winfo_height()>65)
+                    try:
+                        until(lambda:table.canvas.winfo_height()>65)
+                    except AssertionError:
+                        panes_now=next(w for w in items if isinstance(w,tk.PanedWindow))
+                        print('HISTORY LAYOUT',root.winfo_geometry(),root.minsize(),
+                              panes_now.winfo_height(),panes_now.sash_coord(0),
+                              [(p,panes_now.panecget(p,'minsize'),root.nametowidget(p).winfo_height())
+                               for p in panes_now.panes()],
+                              banner.winfo_reqheight(),banner.winfo_height(),
+                              table.winfo_height(),table.canvas.winfo_height())
+                        raise
                     test.assertEqual(buttons['История движения КИЗ'].cget('style'),'Selected.Tab.TButton')
                     test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Tab.TButton')
                     test.assertEqual(next(w for w in items if isinstance(w,Progress)).value,100)
