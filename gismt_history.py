@@ -61,6 +61,8 @@ class HistoryRow:
     number: str
     color: str
     details: str
+    status_code: str = ''
+    event_time: str = ''
 
 
 def _inn(value):
@@ -177,6 +179,11 @@ def load_history_view(reader, report, code):
             if transfer.correction:
                 operation = 'Передача (УПДи)'
             color = 'transfer'
+            # A confirmed shipping document must never visually hide a negative
+            # lifecycle status carried by the same event (e.g. RETIRED).
+            if tone(status) == 'bad':
+                color = 'bad'
+                operation = 'Вывод из оборота' if status == 'RETIRED' else state
             participants = f'{transfer.seller} → {transfer.buyer}'
             number = transfer.number
             if transfer.correction:
@@ -206,5 +213,37 @@ def load_history_view(reader, report, code):
             details.append(issue)
         if key:
             details.append('ID документа: ' + key)
-        result.append(HistoryRow(display_date,operation,participants,number,color,'\n'.join(details)))
+        stamp=_when(event.get('operationDate')) or _when(event.get('timestamp'))
+        result.append(HistoryRow(display_date,operation,participants,number,color,'\n'.join(details),
+                                 status,stamp.isoformat() if stamp else ''))
     return result
+
+def _equivalent(status):
+    return {'IN_CIRCULATION':'INTRODUCED','DISAGGREGATED':'DISAGGREGATION'}.get(status,status)
+
+
+def history_notice(current, rows):
+    """Compare only the latest unambiguous dated history status to the checked one.
+
+    Never infer a missing transfer/withdrawal, nor treat an undated event as latest.
+    """
+    if not rows:
+        return 'Нет доступных событий для сопоставления с текущим статусом.'
+    if not current:
+        return 'Текущий статус не подтверждён; сопоставление недоступно.'
+    dated=[r for r in rows if r.event_time]
+    if not dated:
+        return 'В истории нет датированных событий для сопоставления.'
+    latest=max(r.event_time for r in dated)
+    last=[r for r in dated if r.event_time==latest]
+    states={_equivalent(r.status_code) for r in last}
+    if '' in states or len(states)!=1:
+        return 'Последний датированный статус истории неоднозначен.'
+    if _equivalent(current) not in states:
+        row=last[0]
+        text=STATUS_RU.get(row.status_code,row.status_code)
+        return ('Доступная история не отражает текущий статус КИЗ. '
+                f'Последнее датированное событие: {text} ({row.date}).')
+    if len(dated)!=len(rows):
+        return 'В истории есть события без даты; последовательность может быть неполной.'
+    return ''

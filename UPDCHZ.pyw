@@ -668,13 +668,13 @@ def export(folder, output=None, warn=warn, selected=None, progress=None, on_save
 
 
 def setup_windows(root):
-    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.5.1.exe."""
+    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.6.exe."""
     import base64
     import subprocess
 
     folder = Path(os.environ["LOCALAPPDATA"]) / "UPDCHZ"
     folder.mkdir(parents=True, exist_ok=True)
-    icon = folder / "UPDCHZ_v2.5.1.ico"
+    icon = folder / "UPDCHZ_v2.6.ico"
     data = base64.b64decode(ICON_DATA)
     if not icon.exists() or icon.read_bytes() != data:
         icon.write_bytes(data)
@@ -682,7 +682,7 @@ def setup_windows(root):
     root.iconbitmap(default=str(icon))
 
     script = APP_PATH
-    marker = folder / "shortcut_v2.5.1.txt"
+    marker = folder / "shortcut_v2.6.txt"
     if marker.is_file() and marker.read_text(encoding="utf-8") == str(script):
         return
     env = dict(os.environ, UPD_SCRIPT=str(script), UPD_ICON=str(icon),
@@ -691,17 +691,17 @@ def setup_windows(root):
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$link = Join-Path $desktop 'UPDCHZ 2.5.1.lnk'
+$link = Join-Path $desktop 'UPDCHZ 2.6.lnk'
 $shortcut = $shell.CreateShortcut($link)
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.5.1.ico*')) {
+if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.6.ico*')) {
     $index = 2
     do {
-        $link = Join-Path $desktop ("UPDCHZ 2.5.1 ({0}).lnk" -f $index)
+        $link = Join-Path $desktop ("UPDCHZ 2.6 ({0}).lnk" -f $index)
         $index++
     } while (Test-Path -LiteralPath $link)
     $shortcut = $shell.CreateShortcut($link)
 }
-$shortcut.Description = 'UPDCHZ 2.5.1'
+$shortcut.Description = 'UPDCHZ 2.6'
 $shortcut.TargetPath = $env:UPD_SCRIPT
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $env:UPD_DIR
@@ -710,10 +710,18 @@ $shortcut.Save()
 if (!(Test-Path -LiteralPath $link)) { throw 'Shortcut not created' }
 """
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
-                   env=env, creationflags=subprocess.CREATE_NO_WINDOW,
-                   capture_output=True, timeout=15, check=True)
-    marker.write_text(str(script), encoding="utf-8")
+    from threading import Thread
+    def shortcut():
+        try:
+            subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
+                           env=env, creationflags=subprocess.CREATE_NO_WINDOW,
+                           capture_output=True, timeout=15, check=True)
+            marker.write_text(str(script), encoding="utf-8")
+        except (OSError, subprocess.SubprocessError):
+            # Shortcut is optional; the application remains usable by launching the EXE.
+            pass
+    Thread(target=shortcut,daemon=True).start()
+
 
 
 def window():
@@ -725,7 +733,7 @@ def window():
 
     if os.name == "nt":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.5.1")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.6")
     root = tk.Tk()
     font = ("Segoe UI", 10)
     from fluent_ui import install_fluent, button as make_button, skin_caption, SURFACE, INK
@@ -737,10 +745,10 @@ def window():
             setup_windows(root)
         except (OSError, KeyError, subprocess.SubprocessError, tk.TclError) as error:
             messagebox.showwarning("Оформление УПД",
-                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.5.1.exe.\n"
+                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.6.exe.\n"
                 + (str(error) if isinstance(error, (OSError, tk.TclError)) else type(error).__name__),
                 parent=root)
-    root.title("UPDCHZ 2.5.1 · УПД и проверка КМ")
+    root.title("UPDCHZ 2.6 · УПД и проверка КМ")
     root.after_idle(lambda: skin_caption(root))
     root.minsize(700, 640)
     root.geometry(f"{min(940,root.winfo_screenwidth()-30)}x{min(830,root.winfo_screenheight()-90)}")
@@ -826,7 +834,11 @@ def window():
 
         check()
 
-    ttk.Label(extraction,text="Извлечение КИЗ и КИТУ из УПД",style="Title.TLabel").pack(fill="x")
+    from app_identity import show_splash, show_about
+    heading=ttk.Frame(extraction)
+    heading.pack(fill="x")
+    ttk.Label(heading,text="Извлечение КИЗ и КИТУ из УПД",style="Title.TLabel").pack(side="left",fill="x",expand=True)
+    make_button(heading,"ⓘ  О программе",command=lambda:show_about(root,ICON_DATA)).pack(side="right")
     actions = ttk.Frame(extraction)
     actions.pack(fill="x", pady=4)
     buttons = (
@@ -860,6 +872,7 @@ def window():
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close)
+    root.after_idle(lambda: show_splash(root,ICON_DATA))
     root.mainloop()
     pool.shutdown()
 

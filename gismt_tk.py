@@ -299,6 +299,9 @@ def build_gismt_panel(parent):
     ttk.Label(chooser,text='КИЗ').pack(side='left',padx=4)
     history_combo = ttk.Combobox(chooser, state='readonly', width=25)
     history_combo.pack(side='left',fill='x',expand=True)
+    from history_status import CurrentStatus
+    current_status=CurrentStatus(history_panel)
+    current_status.pack(fill='x',padx=4,pady=(0,4))
     from gismt_history_table import HistoryTable
     history_table = HistoryTable(history_panel)
     history_table.pack(fill='both',expand=True,padx=4,pady=(0,3))
@@ -320,10 +323,10 @@ def build_gismt_panel(parent):
         if view=='history':
             # Leave room for table headings and rows without losing resizable sash.
             def fit_table():
-                if visible=='history' and panes.winfo_ismapped() and lower_group.winfo_height()<300:
+                if visible=='history' and panes.winfo_ismapped() and lower_group.winfo_height()<lower_minimum()+35:
                     x,y=panes.sash_coord(0)
                     available=panes.winfo_height()
-                    panes.sash_place(0,x,max(upper_minimum(),available-310))
+                    panes.sash_place(0,x,max(upper_minimum(),available-lower_minimum()-35))
             panes.after_idle(fit_table)
         toggle.configure(text='Вернуться' if view == 'log' else 'Журнал')
 
@@ -367,8 +370,8 @@ def build_gismt_panel(parent):
         base = modes.winfo_reqheight()+chart.winfo_reqheight()+15
         if visible=='history':
             base=max(base,modes.winfo_reqheight()+chooser.winfo_reqheight()+
-                     history_table.header.winfo_reqheight()+2*line+
-                     history_table.footer.winfo_reqheight()+28)
+                     current_status.winfo_reqheight()+history_table.header.winfo_reqheight()+2*max(32,line+16)+
+                     history_table.footer.winfo_reqheight()+35)
         return base
     panes.add(upper,minsize=upper_minimum(),stretch='always')
     panes.add(lower_group,minsize=lower_minimum(),height=min(350,max(165,rows*line+margin+35)),stretch='never')
@@ -391,7 +394,7 @@ def build_gismt_panel(parent):
         nonlocal limit_job
         if limit_job is None:
             limit_job=panes.after(50,update_limits)
-    for fixed in (title,fields,options,tools,modes,chart,panes):
+    for fixed in (title,fields,options,tools,modes,chart,panes,current_status):
         fixed.bind('<Configure>',limit_sash,add='+')
     def cancel_limits(event):
         if limit_job is not None:
@@ -420,6 +423,7 @@ def build_gismt_panel(parent):
     certs, tasks = [], Queue()
     busy = False
     cached = None
+    history_marks = {}
     sources = []
 
     for tag, color in [('ok','#10743C'),('warn','#986000'),('bad','#B42318')]:
@@ -544,6 +548,8 @@ def build_gismt_panel(parent):
         displayed_history=None
         if cached is not None:
             cached = None
+            history_marks.clear()
+            current_status.set_mark(None)
             history_combo.set('')
             history_combo['values'] = ()
             show_history_message('Данные изменились. Проверьте коды заново.')
@@ -658,9 +664,12 @@ def build_gismt_panel(parent):
         if reuse and displayed_history == (id(report),code):
             return
         if not code:
+            current_status.set_mark(None)
             show_history_message('В проверке нет КИЗ. История КИТУ здесь не отображается.')
             return
-        from gismt_history import load_history_view
+        from gismt_history import load_history_view, history_notice
+        mark=history_marks.get(code)
+        current_status.set_mark(mark,getattr(report,'checked_at',''))
         from gismt_bridge import RequestError
         auth = session
 
@@ -684,6 +693,9 @@ def build_gismt_panel(parent):
                 history_table.show_message(error or 'Доступных событий нет. Это не означает, что движения не было.')
             else:
                 history_table.show_rows(rows)
+            current_status.set_notice('История недоступна для сопоставления.' if error else
+                                      history_notice(mark.get('status') if mark else None,rows))
+            limit_sash()
             bar.configure(value=100)
             status.set(error or f'Доступных событий: {len(rows)}. Статусы и Excel сохранены.')
         show_history_message('Запрашиваю доступную историю КИЗ…')
@@ -760,11 +772,15 @@ def build_gismt_panel(parent):
             counts=Counter(tone(m['status']) for m in report.marks)
             packing=Counter(tone(p['status']) for p in report.packages)
             totals[:] = [len(report.marks),len(report.packages),counts['ok'],counts['warn'],counts['bad'],packing['ok'],packing['warn'],packing['bad']]
-            history_combo['values'] = [m['km'] for m in report.marks]
+            history_marks.clear()
+            history_marks.update((m['km'],m) for m in report.marks)
+            history_combo['values'] = list(history_marks)
             if report.marks:
                 history_combo.current(0)
+                current_status.set_mark(report.marks[0],getattr(report,'checked_at',''))
             else:
                 history_combo.set('')
+                current_status.set_mark(None)
             show_history_message('Выберите КИЗ для просмотра истории.' if report.marks else 'В проверке нет КИЗ.')
             show_panel(mode)
             paint()

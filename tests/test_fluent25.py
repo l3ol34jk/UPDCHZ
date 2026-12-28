@@ -52,7 +52,7 @@ class Fluent25(unittest.TestCase):
         from test_gismt_bridge import KI1,KI2,item,make_reader,Resp
         from test_shipments import document,movement
         from urllib.parse import urlsplit,unquote
-        reader,http=make_reader({KI1:item(KI1),KI2:item(KI2)})
+        reader,http=make_reader({KI1:item(KI1,status='RETIRED'),KI2:item(KI2)})
         old_post,old_get=http.post,http.get
         http.close=lambda:None
         events=[dict(cis=KI1,status='EMITTED',timestamp='2026-11-01T10:00:00Z',ownerName='ООО Демо'),
@@ -103,11 +103,26 @@ class Fluent25(unittest.TestCase):
                 try:
                     root.geometry('940x830+0+0')
                     root.update()
+                    from app_identity import Splash, AUTHOR, EMAIL, TELEGRAM
+                    splash=next(w for w in root.winfo_children() if isinstance(w,Splash))
+                    test.assertIsNone(splash.grab_current())
+                    test.assertEqual(splash._duration,3)
+                    next(w for w in walk(splash) if isinstance(w,ttk.Button) and w.cget('text')=='Продолжить').invoke()
+                    test.assertFalse(splash.winfo_exists())
                     items=list(walk(root))
                     buttons={w.cget('text'):w for w in items if isinstance(w,ttk.Button)}
                     test.assertIn('Выбрать УПД / ZIP',buttons)
                     test.assertIn('Коды из УПД ↓',buttons)
                     test.assertIn('Найти УКЭП',buttons)
+                    buttons['ⓘ  О программе'].invoke()
+                    about=root._upd_about
+                    labels=[str(w.cget('text')) for w in walk(about) if isinstance(w,(ttk.Label,ttk.Button))]
+                    test.assertIn(AUTHOR,labels)
+                    test.assertIn(EMAIL,labels)
+                    test.assertIn(TELEGRAM,labels)
+                    test.assertIn('l3ol34jk/UPDCHZ',labels)
+                    next(w for w in walk(about) if isinstance(w,ttk.Button) and w.cget('text')=='Закрыть').invoke()
+                    test.assertFalse(about.winfo_exists())
                     test.assertEqual(root.cget('background'),BASE)
                     test.assertGreaterEqual(sum(isinstance(w,ttk.Frame) and w.cget('style')=='Card.TFrame' for w in items),3)
                     style=ttk.Style(root)
@@ -127,6 +142,12 @@ class Fluent25(unittest.TestCase):
                     until(lambda:len(table.row_bounds)==4)
                     root.update_idletasks()
                     test.assertEqual([r.number for r in table.rows],['—','—','001234','005678'])
+                    from history_status import CurrentStatus
+                    banner=next(w for w in items if isinstance(w,CurrentStatus))
+                    test.assertIn('Выбыл из оборота',banner.state.cget('text'))
+                    test.assertIn('не отражает текущий статус',banner.notice.cget('text'))
+                    test.assertEqual(banner.state.cget('background'),'#FDE1DE')
+                    until(lambda:table.canvas.winfo_height()>65)
                     test.assertEqual(buttons['История движения КИЗ'].cget('style'),'Selected.Tab.TButton')
                     test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Tab.TButton')
                     test.assertEqual(next(w for w in items if isinstance(w,Progress)).value,100)
