@@ -101,7 +101,7 @@ class Fluent25(unittest.TestCase):
                         time.sleep(.025)
                         test.assertLess(time.monotonic(),end)
                 try:
-                    root.geometry('940x830+0+0')
+                    root.geometry(f'940x{min(830,root.maxsize()[1])}+0+0')
                     root.update()
                     from app_identity import Splash, AUTHOR, EMAIL, TELEGRAM
                     splash=next(w for w in root.winfo_children() if isinstance(w,Splash))
@@ -148,7 +148,7 @@ class Fluent25(unittest.TestCase):
                     test.assertIn('не отражает текущий статус',banner.notice.cget('text'))
                     test.assertEqual(banner.state.cget('background'),'#FDE1DE')
                     try:
-                        until(lambda:table.canvas.winfo_height()>65)
+                        until(lambda:table.canvas.winfo_height()>=30)
                     except AssertionError:
                         panes_now=next(w for w in items if isinstance(w,tk.PanedWindow))
                         print('HISTORY LAYOUT',root.winfo_geometry(),root.minsize(),
@@ -161,7 +161,11 @@ class Fluent25(unittest.TestCase):
                     test.assertEqual(buttons['История движения КИЗ'].cget('style'),'Selected.Tab.TButton')
                     test.assertEqual(buttons['Статусы КИЗ / КИТУ'].cget('style'),'Tab.TButton')
                     test.assertEqual(next(w for w in items if isinstance(w,Progress)).value,100)
-                    test.assertGreater(table.canvas.winfo_height(),65)
+                    test.assertGreaterEqual(table.canvas.winfo_height(),30)
+                    test.assertLessEqual(root.winfo_height(),root.maxsize()[1])
+                    for action in ('Проверить коды','Сохранить в Excel'):
+                        control=buttons[action]
+                        test.assertLessEqual(control.winfo_rooty()+control.winfo_height(),root.winfo_rooty()+root.winfo_height())
                     test.assertEqual(tuple(table.header.itemcget(i,'text') for i in table.header.find_all()
                                            if table.header.type(i)=='text'),HEADERS)
                     test.assertTrue(any(table.canvas.type(i)=='rectangle' and table.canvas.itemcget(i,'fill')==ROW

@@ -323,7 +323,7 @@ def build_gismt_panel(parent):
         if view=='history':
             # Leave room for table headings and rows without losing resizable sash.
             def fit_table():
-                if visible=='history' and panes.winfo_ismapped() and lower_group.winfo_height()<lower_minimum()+35:
+                if visible=='history' and panes.winfo_ismapped():
                     x,y=panes.sash_coord(0)
                     available=panes.winfo_height()
                     panes.sash_place(0,x,max(upper_minimum(),available-lower_minimum()-35))
@@ -364,7 +364,7 @@ def build_gismt_panel(parent):
     margin = max(0,log.winfo_reqheight()-rows*line)
     def upper_minimum():
         # Fixed controls, all pack margins, and two visible text lines.
-        return sum(w.winfo_reqheight() for w in (title,fields,options,tools))+2*line+39
+        return sum(w.winfo_reqheight() for w in (title,fields,options,tools))+(line if visible=='history' else 2*line)+39
     def lower_minimum():
         # Reserve font-aware rows even when the status card is temporarily hidden.
         base = modes.winfo_reqheight()+chart.winfo_reqheight()+15
@@ -380,27 +380,31 @@ def build_gismt_panel(parent):
         nonlocal limit_job
         limit_job=None
         up, lo = upper_minimum(), lower_minimum()
-        for widget,needed in ((upper,up),(lower_group,lo)):
+        available=panes.winfo_height()
+        sash=int(panes.cget('sashwidth'))
+        mapped=panes.winfo_ismapped()
+        # A compact history can scroll with one visible row on a small monitor.
+        # Keep the fixed fields and action buttons, not an oversized minimum.
+        low_effective=lo
+        if mapped and visible=='history':
+            low_effective=min(lo,max(1,available-up-sash))
+        for widget,needed in ((upper,up),(lower_group,low_effective)):
             if int(panes.panecget(widget,'minsize'))!=needed:
                 panes.paneconfigure(widget,minsize=needed)
-        # Entire window: fixed chrome plus both guaranteed pane minima.
-        if panes.winfo_ismapped():
-            available=panes.winfo_height()
-            sash=int(panes.cget('sashwidth'))
+        if mapped:
             overhead=max(0,win.winfo_height()-available)
-            width, height = win.minsize()
-            minimum=overhead+up+lo+sash+4
+            width,height=win.minsize()
+            _,max_height=win.maxsize()
+            # At the work-area limit let the table's scrollbar provide access.
+            minimum=min(max_height,overhead+up+lo+sash+4)
             if height!=minimum:
                 win.minsize(width,minimum)
             if visible=='history':
-                # A non-stretching lower pane retains its old sash position after
-                # a new warning wraps. Reposition explicitly once the new minimum
-                # is known, rather than allowing the scrolling table to collapse.
                 if win.winfo_height()<minimum:
                     win.geometry(f'{win.winfo_width()}x{minimum}')
-                if available>=up+lo+sash and lower_group.winfo_height()<lo:
+                if available>=up+sash and lower_group.winfo_height()<low_effective:
                     x,_=panes.sash_coord(0)
-                    panes.sash_place(0,x,max(up,available-lo-sash))
+                    panes.sash_place(0,x,max(up,available-low_effective-sash))
     def limit_sash(event=None):
         nonlocal limit_job
         if limit_job is None:

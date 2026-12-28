@@ -750,8 +750,22 @@ def window():
                 parent=root)
     root.title("UPDCHZ 2.6 · УПД и проверка КМ")
     root.after_idle(lambda: skin_caption(root))
-    root.minsize(700, 640)
-    root.geometry(f"{min(940,root.winfo_screenwidth()-30)}x{min(830,root.winfo_screenheight()-90)}")
+    # Respect the work area: a longer history warning must never push the
+    # footer below the bottom of a small monitor.
+    max_width=max(400,root.winfo_screenwidth()-20)
+    max_height=max(400,root.winfo_screenheight()-65)
+    if os.name == "nt":
+        try:
+            from ctypes import wintypes
+            rect=wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(48,0,ctypes.byref(rect),0):
+                max_width=min(max_width,max(400,rect.right-rect.left-20))
+                max_height=min(max_height,max(400,rect.bottom-rect.top-45))
+        except (OSError,AttributeError):
+            pass
+    root.maxsize(max_width,max_height)
+    root.minsize(min(700,max_width),min(640,max_height))
+    root.geometry(f"{min(940,max_width)}x{min(830,max_height)}")
     panel = ttk.Frame(root, padding=6,style="Background.TFrame")
     panel.pack(fill="both", expand=True)
     extraction = ttk.Frame(panel,style="Card.TFrame",padding=6)
@@ -838,7 +852,12 @@ def window():
     heading=ttk.Frame(extraction)
     heading.pack(fill="x")
     ttk.Label(heading,text="Извлечение КИЗ и КИТУ из УПД",style="Title.TLabel").pack(side="left",fill="x",expand=True)
-    make_button(heading,"ⓘ  О программе",command=lambda:show_about(root,ICON_DATA)).pack(side="right")
+    style.layout('About.TButton',[('Button.border',{'sticky':'nsew','children':[
+        ('Button.padding',{'sticky':'nsew','children':[('Button.label',{'sticky':'nsew'})]})]})])
+    style.configure('About.TButton',font=('Segoe UI',9),padding=(6,2),background='#E8EFF8',
+                    bordercolor='#C5D8EE',foreground=INK)
+    ttk.Button(heading,text="ⓘ  О программе",style='About.TButton',
+               command=lambda:show_about(root,ICON_DATA)).pack(side="right")
     actions = ttk.Frame(extraction)
     actions.pack(fill="x", pady=4)
     buttons = (
