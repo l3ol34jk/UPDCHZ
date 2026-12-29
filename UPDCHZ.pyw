@@ -204,11 +204,11 @@ def folder_files(folder, warn):
                 yield path
 
 
-def save_numbered(temporary, folder):
+def save_numbered(temporary, folder, stem="result", index=2):
     """Публикуем готовую книгу под свободным именем, даже при двух запусках."""
-    index = 2
     while True:
-        candidate = folder / f"result_{index}.xlsx"
+        suffix = "" if index == 1 else f"_{index}"
+        candidate = folder / f"{stem}{suffix}.xlsx"
         try:
             # В Windows rename отказывается заменять существующий файл.
             # На других системах такую же защиту даёт создание жёсткой ссылки.
@@ -301,7 +301,29 @@ def number_or_name(label, numbers):
     return match.group(1) if match else name
 
 
-def archive_rows(parts, label, numbers, counts, warn):
+def party(root, tag):
+    for node in root.iter():
+        if local(node.tag) != tag:
+            continue
+        for child in node.iter():
+            attrs = {local(k): v.strip() for k, v in child.attrib.items()}
+            if attrs.get("НаимОрг"):
+                return attrs["НаимОрг"], attrs.get("ИННЮЛ", "")
+            if attrs.get("ИННФЛ"):
+                fio = next((el for el in child.iter() if local(el.tag) == "ФИО"), None)
+                name = " ".join(fio.get(k, "") for k in ("Фамилия", "Имя", "Отчество")).strip() if fio is not None else ""
+                return ("ИП " + name if name else ""), attrs["ИННФЛ"]
+    return "", ""
+
+
+def counterpart(root, our_inn):
+    buyer = party(root, "СвПокуп")
+    if our_inn and buyer[1] == our_inn:
+        return party(root, "СвПрод")
+    return buyer
+
+
+def archive_rows(parts, label, numbers, counts, warn, parties, our_inn):
     """Точное сравнение в пределах одного ZIP. Порядок задаёт первое появление."""
     records = {}
     linked_packs = set()
@@ -310,7 +332,11 @@ def archive_rows(parts, label, numbers, counts, warn):
             number = document_number(root)
             if number:
                 numbers.add(number)
+        recorded = False
         for pack, unit in marking_rows(root):
+            if primary and not recorded:
+                parties.append((number, *counterpart(root, our_inn)))
+                recorded = True
             # КИТУ в паре с КИЗ — его родитель. У разных КИЗ он может быть общим.
             key = (1, unit) if unit is not None else (0, pack)
             if not primary:
@@ -343,7 +369,7 @@ def archive_rows(parts, label, numbers, counts, warn):
         yield pack, unit
 
 
-def scan(db, paths, folder, warn, progress):
+def scan(db, paths, folder, warn, progress, documents, our_inn, metadata=None):
     """Строки хранятся во временной базе до окраски обоих листов каждой пары."""
     db.execute("""CREATE TABLE data(
         doc INTEGER, seq INTEGER, pack TEXT, unit TEXT,
@@ -351,14 +377,16 @@ def scan(db, paths, folder, warn, progress):
     labels, numbers, counts = {}, {}, Counter()
     for doc, (label, parts) in enumerate(source_documents(paths, folder, warn, progress), 1):
         ids = set()
+        parties = []
         try:
             if label.lower().endswith(".zip"):
-                rows = archive_rows(parts, label, ids, counts, warn)
+                rows = archive_rows(parts, label, ids, counts, warn, parties, our_inn)
             else:
                 root = parts[0][2]
                 number = document_number(root)
                 if number:
                     ids.add(number)
+                parties.append((number, *counterpart(root, our_inn)))
                 rows = marking_rows(root)
             with db:
                 cur = db.executemany("INSERT INTO data VALUES(?,?,?,?)", (
@@ -366,6 +394,13 @@ def scan(db, paths, folder, warn, progress):
             if cur.rowcount:
                 labels[doc] = label
                 numbers[doc] = number_or_name(label, ids)
+                documents.extend((n or numbers[doc], name, inn) for n, name, inn in parties)
+                if metadata is not None:
+                    # Do not present an archive containing multiple title documents as a single UPD.
+                    number = next(iter(ids)) if len(ids) == 1 else ''
+                    identities = {(name, inn) for _, name, inn in parties}
+                    name, inn = next(iter(identities)) if len(identities) == 1 else ('', '')
+                    metadata[doc] = dict(key=str(doc), number=number, label=label, name=name, inn=inn)
             else:
                 warn(label, "КИЗ и КИТУ для выгрузки не найдены.")
         except READ_ERRORS as error:
@@ -563,7 +598,7 @@ def write_report(db, reports, numbers, titles, totals, removed, warning_count, p
         sheet.close()
 
 
-def export(folder, output, warn=warn, selected=None, progress=None, on_saved=None):
+def export(folder, output=None, warn=warn, selected=None, progress=None, on_saved=None, our_inn=""):
     messages = []
     def report_error(label, error):
         messages.append(label)
@@ -572,7 +607,9 @@ def export(folder, output, warn=warn, selected=None, progress=None, on_saved=Non
     paths = list(folder_files(folder, report_error)) if selected is None else list(selected)
     with tempfile.TemporaryDirectory(prefix="UPDCHZ_") as d, closing(
             sqlite3.connect(str(Path(d)/"codes.sqlite"))) as db:
-        labels, numbers, removed = scan(db, paths, folder, report_error, progress)
+        documents = []
+        metadata = {}
+        labels, numbers, removed = scan(db, paths, folder, report_error, progress, documents, our_inn, metadata)
         documents_count = len(labels)
         if not labels:
             return f"Найдено файлов: {len(paths)}. Коды маркировки не найдены. Отчёт не создан."
@@ -589,20 +626,30 @@ def export(folder, output, warn=warn, selected=None, progress=None, on_saved=Non
                 used.add(title.casefold())
                 reports.append(book.create_sheet(title))
         titles, count, packages, units = write_data(db, book, labels, used, progress)
+        from gismt_sources import attach_sources
+        attach_sources(book, titles, metadata)
         if reports:
             write_report(db, reports, numbers, titles, totals, removed, len(messages), progress)
         book.active = 0
     if progress:
         progress("Сохранение отчёта Excel…")
-    # Заменяем предыдущий отчёт только после успешной записи новой книги.
+    automatic = output is None
+    if automatic:
+        from report_names import excel_filename
+        output = folder / excel_filename(documents)
     with tempfile.NamedTemporaryFile(dir=output.parent, suffix=".xlsx", delete=False) as tmp:
         temporary = Path(tmp.name)
     try:
         book.save(temporary)
         notice = ""
         try:
-            temporary.replace(output)
+            if automatic:
+                output = save_numbered(temporary, output.parent, output.stem, 1)
+            else:
+                temporary.replace(output)
         except PermissionError:
+            if automatic:
+                raise
             notice = f"Не удалось заменить {output.name}. Создан отдельный отчёт.\n"
             output = save_numbered(temporary, output.parent)
     finally:
@@ -621,13 +668,13 @@ def export(folder, output, warn=warn, selected=None, progress=None, on_saved=Non
 
 
 def setup_windows(root):
-    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v1.8.exe."""
+    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.8.exe."""
     import base64
     import subprocess
 
     folder = Path(os.environ["LOCALAPPDATA"]) / "UPDCHZ"
     folder.mkdir(parents=True, exist_ok=True)
-    icon = folder / "UPDCHZ_v1.8.ico"
+    icon = folder / "UPDCHZ_v2.8.ico"
     data = base64.b64decode(ICON_DATA)
     if not icon.exists() or icon.read_bytes() != data:
         icon.write_bytes(data)
@@ -635,7 +682,7 @@ def setup_windows(root):
     root.iconbitmap(default=str(icon))
 
     script = APP_PATH
-    marker = folder / "shortcut_v1.8.txt"
+    marker = folder / "shortcut_v2.8.txt"
     if marker.is_file() and marker.read_text(encoding="utf-8") == str(script):
         return
     env = dict(os.environ, UPD_SCRIPT=str(script), UPD_ICON=str(icon),
@@ -644,17 +691,17 @@ def setup_windows(root):
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$link = Join-Path $desktop 'UPDCHZ 1.8.lnk'
+$link = Join-Path $desktop 'UPDCHZ 2.8.lnk'
 $shortcut = $shell.CreateShortcut($link)
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v1.8.ico*')) {
+if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.8.ico*')) {
     $index = 2
     do {
-        $link = Join-Path $desktop ("UPDCHZ 1.8 ({0}).lnk" -f $index)
+        $link = Join-Path $desktop ("UPDCHZ 2.8 ({0}).lnk" -f $index)
         $index++
     } while (Test-Path -LiteralPath $link)
     $shortcut = $shell.CreateShortcut($link)
 }
-$shortcut.Description = 'UPDCHZ 1.8'
+$shortcut.Description = 'UPDCHZ 2.8'
 $shortcut.TargetPath = $env:UPD_SCRIPT
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $env:UPD_DIR
@@ -663,10 +710,18 @@ $shortcut.Save()
 if (!(Test-Path -LiteralPath $link)) { throw 'Shortcut not created' }
 """
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
-                   env=env, creationflags=subprocess.CREATE_NO_WINDOW,
-                   capture_output=True, timeout=15, check=True)
-    marker.write_text(str(script), encoding="utf-8")
+    from threading import Thread
+    def shortcut():
+        try:
+            subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
+                           env=env, creationflags=subprocess.CREATE_NO_WINDOW,
+                           capture_output=True, timeout=15, check=True)
+            marker.write_text(str(script), encoding="utf-8")
+        except (OSError, subprocess.SubprocessError):
+            # Shortcut is optional; the application remains usable by launching the EXE.
+            pass
+    Thread(target=shortcut,daemon=True).start()
+
 
 
 def window():
@@ -678,35 +733,45 @@ def window():
 
     if os.name == "nt":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v1.8")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.8")
     root = tk.Tk()
-    font = ("Times New Roman", 14)
+    font = ("Segoe UI", 10)
+    from fluent_ui import install_fluent, button as make_button, skin_caption, SURFACE, INK
     style = ttk.Style(root)
-    style.configure("TLabel", font=font)
-    style.configure("TButton", font=font, padding=(10, 4))
+    install_fluent(root,style)
     if os.name == "nt":
         import subprocess
         try:
             setup_windows(root)
         except (OSError, KeyError, subprocess.SubprocessError, tk.TclError) as error:
             messagebox.showwarning("Оформление УПД",
-                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v1.8.exe.\n"
+                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.8.exe.\n"
                 + (str(error) if isinstance(error, (OSError, tk.TclError)) else type(error).__name__),
                 parent=root)
-    root.title("UPDCHZ 1.8 · УПД и проверка КМ")
-    root.minsize(570, 290)
-    panel = ttk.Frame(root, padding=10)
+    root.title("UPDCHZ 2.8 · УПД и проверка КМ")
+    root.after_idle(lambda: skin_caption(root))
+    # Respect the work area: a longer history warning must never push the
+    # footer below the bottom of a small monitor.
+    max_width=max(400,root.winfo_screenwidth()-20)
+    max_height=max(400,root.winfo_screenheight()-65)
+    if os.name == "nt":
+        try:
+            from ctypes import wintypes
+            rect=wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(48,0,ctypes.byref(rect),0):
+                max_width=min(max_width,max(400,rect.right-rect.left-20))
+                max_height=min(max_height,max(400,rect.bottom-rect.top-45))
+        except (OSError,AttributeError):
+            pass
+    root.maxsize(max_width,max_height)
+    root.minsize(min(700,max_width),min(640,max_height))
+    root.geometry(f"{min(940,max_width)}x{min(830,max_height)}")
+    panel = ttk.Frame(root, padding=6,style="Background.TFrame")
     panel.pack(fill="both", expand=True)
+    extraction = ttk.Frame(panel,style="Card.TFrame",padding=6)
+    extraction.pack(fill="x",pady=(0,5))
     status = tk.StringVar(value="Выберите УПД или добавьте коды для проверки ниже.")
     pool = ThreadPoolExecutor(max_workers=1)
-
-    def choose():
-        directory = filedialog.askdirectory(
-            parent=root, mustexist=True, title="Папка с УПД",
-            initialdir=str(APP_PATH.parent))
-        if not directory:
-            return
-        start(Path(directory))
 
     def choose_files():
         # Файловый диалог показывает документы и поддерживает множественный выбор.
@@ -723,21 +788,10 @@ def window():
                 "выберите архив ZIP или файл XML, SGN, MXL.", parent=root)
             return
         folder = selected[0].parent
-        # Защищаем все выделенные книги, в том числе при Ctrl+A.
-        chosen = {Path(name) for name in names}
-        output = folder / "result.xlsx"
-        index = 2
-        while output in chosen:
-            output = folder / f"result_{index}.xlsx"
-            index += 1
-        start(folder, selected, output)
+        start(folder, selected)
 
-    def start(folder, selected=None, output=None):
-        if output is None:
-            output = folder / "result.xlsx"
-        if output.exists() and not messagebox.askyesno(
-                "Замена отчёта", f"Заменить существующий файл?\n{output}", parent=root):
-            return
+    def start(folder, selected=None):
+        from gismt_tk import load_inn
         warnings = []
         log.configure(state="normal")
         log.delete("1.0", "end")
@@ -751,14 +805,18 @@ def window():
         from queue import SimpleQueue
         messages = SimpleQueue()
         saved = []
-        check_last.pack_forget()
-        job = pool.submit(export, folder, output,
+        check_last.configure(state="disabled")
+        log.pack_forget()
+        job = pool.submit(export, folder, None,
                           lambda source, error: warnings.append(f"{source}: {error}"),
-                          selected=selected, progress=messages.put, on_saved=saved.append)
+                          selected=selected, progress=messages.put, on_saved=saved.append, our_inn=load_inn())
 
         def check():
+            last=None
             while not messages.empty():
-                status.set(messages.get())
+                last=messages.get()
+            if last is not None:
+                status.set(last)
             if not job.done():
                 root.after(150, check)
                 return
@@ -768,49 +826,97 @@ def window():
             try:
                 status.set(job.result())
                 if saved:
-                    check_last.configure(command=lambda: load_upd(saved[0]))
-                    check_last.pack(side="left", padx=4, ipady=5)
+                    check_last.configure(command=lambda: open_upd(saved[0]))
+                    check_last.configure(state="normal")
             except PermissionError as error:
                 status.set(f"Не удалось сохранить отчёт. Проверьте права на запись в папку {folder}. {error}")
             except Exception as error:
                 status.set(f"Ошибка выгрузки: {error}")
+            if warnings:
+                log.pack(after=saved_row,fill="x")
             log.configure(state="normal")
             log.insert("end", f"Предупреждений: {len(warnings)}\n" + "\n".join(warnings))
             log.configure(state="disabled")
 
         check()
 
-    actions = ttk.Frame(panel)
-    actions.pack(anchor="w", pady=8)
+    from app_identity import show_splash, show_about
+    heading=ttk.Frame(extraction)
+    heading.pack(fill="x")
+    ttk.Label(heading,text="Извлечение КИЗ и КИТУ из УПД",style="Title.TLabel").pack(side="left",fill="x",expand=True)
+    style.layout('About.TButton',[('Button.border',{'sticky':'nsew','children':[
+        ('Button.padding',{'sticky':'nsew','children':[('Button.label',{'sticky':'nsew'})]})]})])
+    style.configure('About.TButton',font=('Segoe UI',9),padding=(6,2),background='#E8EFF8',
+                    bordercolor='#C5D8EE',foreground=INK)
+    ttk.Button(heading,text="ⓘ  О программе",style='About.TButton',
+               command=lambda:show_about(root,ICON_DATA)).pack(side="right")
+    actions = ttk.Frame(extraction)
+    actions.pack(fill="x", pady=4)
     buttons = (
-        ttk.Button(actions, text="Выбрать ZIP или УПД", command=choose_files),
-        ttk.Button(actions, text="Выгрузить всю папку", command=choose),
+        make_button(actions,"Выбрать УПД / ZIP",command=choose_files,style="SoftGreen.TButton",icon="folder"),
+        make_button(actions,"Сравнение КМ",command=lambda: toggle_compare(),icon="compare"),
     )
     for button in buttons:
-        button.pack(side="left", padx=4, ipady=5)
-    check_last = ttk.Button(actions, text="Коды из УПД ↓")
-    info = ttk.Label(panel, textvariable=status, wraplength=540)
-    info.pack(fill="x", pady=8)
-    panel.bind("<Configure>", lambda event: info.configure(wraplength=max(200, event.width - 44)))
-    log = ScrolledText(panel, font=font, width=65, height=2, wrap="word", state="disabled")
-    log.pack(fill="x")
-    ttk.Separator(panel).pack(fill="x", pady=6)
+        button.pack(side="left", padx=2, fill="x",expand=True)
+    saved_row = ttk.Frame(extraction)
+    saved_row.pack(fill="x")
+    check_last = make_button(saved_row,"Коды из УПД ↓",state="disabled",style="SoftGreen.TButton")
+    check_last.pack(side="right")
+    info = ttk.Label(saved_row, textvariable=status, wraplength=475)
+    info.pack(side="left",fill="x",expand=True)
+    def wrap_info(event):
+        width=max(200,event.width-195)
+        if str(info.cget("wraplength"))!=str(width):
+            info.configure(wraplength=width)
+    extraction.bind("<Configure>",wrap_info)
+    log = ScrolledText(extraction,font=font,width=65,height=2,wrap="word",state="disabled",background=SURFACE,foreground=INK,relief="flat",bd=0)
+
+
     from gismt_tk import build_gismt_panel
-    load_upd, remember, checking = build_gismt_panel(panel)
+    main_view = ttk.Frame(panel,style="Background.TFrame")
+    main_view.pack(fill="both",expand=True)
+    load_upd, remember, checking = build_gismt_panel(main_view)
+    comparison = None
+    in_compare = False
+    def toggle_compare():
+        nonlocal comparison,in_compare
+        if in_compare:
+            comparison.pack_forget()
+            main_view.pack(fill="both",expand=True)
+            in_compare=False
+            buttons[1].configure(text="Сравнение КМ")
+            return
+        if comparison is None:
+            from comparison_ui import ComparisonPanel
+            comparison=ComparisonPanel(panel)
+        main_view.pack_forget()
+        comparison.pack(fill="both",expand=True)
+        in_compare=True
+        buttons[1].configure(text="← Назад")
+
+    def open_upd(path):
+        if in_compare:
+            toggle_compare()
+        load_upd(path)
 
     def close():
-        if checking():
+        if checking() or (comparison is not None and comparison.busy):
             messagebox.showinfo("Проверка КМ", "Дождитесь окончания проверки.", parent=root)
             return
         remember()
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close)
+    root.after_idle(lambda: show_splash(root,ICON_DATA))
     root.mainloop()
     pool.shutdown()
 
 
 def main():
+    if getattr(sys, "frozen", False):
+        from activation import ensure_activation
+        if not ensure_activation(APP_PATH, ICON_DATA):
+            return 1
     if len(sys.argv) == 1:
         window()
         return
@@ -822,7 +928,8 @@ def main():
     if not folder.is_dir():
         parser.error(f"папка не найдена: {folder}")
     try:
-        print(export(folder, folder / "result.xlsx"))
+        from gismt_tk import load_inn
+        print(export(folder, our_inn=load_inn()))
     except OSError as error:
         parser.exit(1, f"Не удалось сохранить отчёт: {error}\n")
 
@@ -1544,4 +1651,4 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 """
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
