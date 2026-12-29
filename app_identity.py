@@ -146,6 +146,23 @@ def show_splash(root,ico_text):
         return Splash(root,ico_text)
 
 
+def _dialog_scale(window):
+    # Keep dialogs legible and usable on small work areas with high DPI.
+    return max(1.,min(_scale(window),window.winfo_screenwidth()/900,
+                      window.winfo_screenheight()/760,1.8))
+
+
+def _dialog_font(window, size, weight='normal'):
+    return ('Segoe UI',-max(10,round(size*_dialog_scale(window))),weight)
+
+
+def _dialog_styles(window):
+    style=ttk.Style(window)
+    for name in ('AboutAction.TButton','AboutPrimary.Green.TButton','ActivatePrimary.Green.TButton'):
+        style.configure(name,font=_dialog_font(window,14,'bold' if 'Primary' in name else 'normal'),padding=(8,4))
+    style.configure('Dialog.TEntry',font=_dialog_font(window,15),padding=(7,5))
+
+
 class ConversionDemo(ttk.Frame):
     """Four-stage illustration; runs only while About is visible."""
     LABELS=('УПД / ZIP','КИЗ / КИТУ','ГИС МТ','Excel')
@@ -162,7 +179,7 @@ class ConversionDemo(ttk.Frame):
         self._running=False
         self._last=None
         self.width=width
-        self.height=max(80,round(90*_scale(self)))
+        self.height=max(76,round(90*_dialog_scale(self)))
         self.canvas=tk.Canvas(self,width=width,height=self.height,
                               background='#F0F6FD',highlightthickness=0,bd=0)
         self.canvas.pack(fill='x')
@@ -170,8 +187,8 @@ class ConversionDemo(ttk.Frame):
         line=ttk.Frame(self)
         line.pack(fill='x',pady=(5,0))
         self.message=tk.StringVar(master=self)
-        ttk.Label(line,textvariable=self.message,foreground=GREEN,font=('Segoe UI',9,'bold')).pack(side='left',fill='x',expand=True)
-        button(line,'↻ Повторить анимацию',command=self.restart).pack(side='right')
+        ttk.Label(line,textvariable=self.message,foreground=GREEN,font=_dialog_font(self,12,'bold')).pack(side='left',fill='x',expand=True)
+        button(line,'↻ Повторить анимацию',command=self.restart,style='AboutAction.TButton').pack(side='right')
         self.bind('<Destroy>',self._on_destroy,add='+')
         self._layout()
         self.restart()
@@ -195,8 +212,8 @@ class ConversionDemo(ttk.Frame):
             self.nodes.append(c.create_oval(x-r,self.top-r,x+r,self.top+r,
                 fill=self.LIGHT[i],outline=BORDER,width=1))
             self.glyphs.append(c.create_text(x,self.top,text=('ZIP','≡','ЧЗ','X')[i],
-                font=('Segoe UI',12,'bold'),fill=MUTED))
-            c.create_text(x,h*.75,text=self.LABELS[i],font=('Segoe UI',9,'bold'),fill=INK)
+                font=_dialog_font(self,17,'bold'),fill=MUTED))
+            c.create_text(x,h*.75,text=self.LABELS[i],font=_dialog_font(self,12,'bold'),fill=INK)
         self.track=c.create_rectangle(12,h-5,w-12,h-2,fill='#D4E3F2',outline='')
         self.bar=c.create_rectangle(12,h-5,12,h-2,fill=GREEN,outline='')
         self.dot=c.create_oval(0,0,0,0,fill=GREEN,outline='',state='hidden')
@@ -271,8 +288,9 @@ def show_about(root,ico_text):
     window.transient(root)
     window.configure(background=BASE)
     window.resizable(False,False)
-    s=_scale(window)
-    w=min(round(600*s),window.winfo_screenwidth()-44)
+    s=_dialog_scale(window)
+    _dialog_styles(window)
+    w=min(round(660*s),window.winfo_screenwidth()-44)
     w=max(340,w)
     outer=ttk.Frame(window,style='Background.TFrame',padding=6)
     outer.pack(fill='both',expand=True)
@@ -299,16 +317,16 @@ def show_about(root,ico_text):
     logo.pack(side='left',padx=(0,12))
     name=tk.Frame(header,background='#102E4D')
     name.pack(side='left',fill='x',expand=True)
-    tk.Label(name,text=f'UPDCHZ {VERSION}',font=('Segoe UI',18,'bold'),
+    tk.Label(name,text=f'UPDCHZ {VERSION}',font=_dialog_font(window,25,'bold'),
         foreground='white',background='#102E4D').pack(anchor='w')
-    tk.Label(name,text='Автоматизация работы с кодами маркировки',font=('Segoe UI',10),
+    tk.Label(name,text='Автоматизация работы с кодами маркировки',font=_dialog_font(window,14),
         foreground='#D5E7F7',background='#102E4D',wraplength=max(200,w-110),justify='left').pack(anchor='w')
     window.demo=ConversionDemo(card,w-32)
     window.demo.pack(fill='x',pady=(0,10))
     ttk.Separator(card).pack(fill='x',pady=(0,8))
-    ttk.Label(card,text='Для чего создана программа?',font=('Segoe UI',13,'bold')).pack(anchor='w')
+    ttk.Label(card,text='Для чего создана программа?',font=_dialog_font(window,18,'bold')).pack(anchor='w')
     ttk.Label(card,text='UPDCHZ — инструмент автоматизации работы с товарной маркировкой, предназначенный для сокращения времени обработки УПД, проверки кодов и выявления расхождений при поставках.',
-        wraplength=w-36,justify='left').pack(anchor='w',pady=(4,9))
+        font=_dialog_font(window,14),wraplength=w-36,justify='left').pack(anchor='w',pady=(4,9))
     features=ttk.Frame(card)
     features.pack(fill='x')
     for col in range(2):
@@ -322,18 +340,18 @@ def show_about(root,ico_text):
     for i,(title,desc) in enumerate(texts):
         frame=ttk.Frame(features,padding=(4,3))
         frame.grid(row=i//2,column=i%2,sticky='nsew',padx=2,pady=2)
-        ttk.Label(frame,text='✓  '+title,font=('Segoe UI',10,'bold'),foreground=GREEN,
+        ttk.Label(frame,text='✓  '+title,font=_dialog_font(window,14,'bold'),foreground=GREEN,
             wraplength=(w-55)//2,justify='left').pack(anchor='w')
-        ttk.Label(frame,text=desc,foreground=MUTED,font=('Segoe UI',9),
+        ttk.Label(frame,text=desc,foreground=MUTED,font=_dialog_font(window,12),
             wraplength=(w-55)//2,justify='left').pack(anchor='w',pady=(2,0))
     foot=tk.Frame(card,background='#E0F4E9',padx=10,pady=7)
     foot.pack(fill='x',pady=(7,8))
-    for txt,font in (('Меньше ручной работы. Больше времени на решение задач.',('Segoe UI',10,'bold')),
-                     ('Программа анализирует данные ГИС МТ, не изменяя их.',('Segoe UI',9))):
+    for txt,font in (('Меньше ручной работы. Больше времени на решение задач.',_dialog_font(window,14,'bold')),
+                     ('Программа анализирует данные ГИС МТ, не изменяя их.',_dialog_font(window,12))):
         tk.Label(foot,text=txt,font=font,foreground='#155937',background='#E0F4E9',
                  wraplength=w-54,justify='left').pack(anchor='w')
-    ttk.Label(card,text='Автор и разработчик',foreground=MUTED,font=('Segoe UI',9)).pack(anchor='w')
-    ttk.Label(card,text=AUTHOR,font=('Segoe UI',14,'bold')).pack(anchor='w',pady=(0,4))
+    ttk.Label(card,text='Автор и разработчик',foreground=MUTED,font=_dialog_font(window,12)).pack(anchor='w')
+    ttk.Label(card,text=AUTHOR,font=_dialog_font(window,18,'bold')).pack(anchor='w',pady=(0,4))
     notice=tk.StringVar(master=window,value='')
     def copy(value):
         window.clipboard_clear()
@@ -352,17 +370,17 @@ def show_about(root,ico_text):
         ('Email',EMAIL,lambda:open_link('mailto:'+EMAIL)),
         ('Telegram',TELEGRAM,lambda:copy(TELEGRAM)),
         ('GitHub','l3ol34jk/UPDCHZ',lambda:open_link(GITHUB)))):
-        ttk.Label(contact,text=label,foreground=MUTED).grid(row=row,column=0,sticky='w',padx=(0,10),pady=1)
-        button(contact,value,command=action).grid(row=row,column=1,sticky='ew',pady=1)
+        ttk.Label(contact,text=label,foreground=MUTED,font=_dialog_font(window,13)).grid(row=row,column=0,sticky='w',padx=(0,10),pady=1)
+        button(contact,value,command=action,style="AboutAction.TButton").grid(row=row,column=1,sticky='ew',pady=1)
     contact.columnconfigure(1,weight=1)
     bottom=ttk.Frame(card)
     bottom.pack(fill='x',pady=(6,0))
-    ttk.Label(bottom,text='© Владимир Потапов, 2026',foreground=MUTED,font=('Segoe UI',9)).pack(side='left')
-    ttk.Label(bottom,textvariable=notice,foreground=GREEN,font=('Segoe UI',9)).pack(side='right')
+    ttk.Label(bottom,text='© Владимир Потапов, 2026',foreground=MUTED,font=_dialog_font(window,12)).pack(side='left')
+    ttk.Label(bottom,textvariable=notice,foreground=GREEN,font=_dialog_font(window,12)).pack(side='right')
     def close():
         window.demo.stop()
         window.destroy()
-    button(card,'Закрыть',command=close,style='Green.TButton').pack(fill='x',pady=(7,0))
+    button(card,'Закрыть',command=close,style='AboutPrimary.Green.TButton').pack(fill='x',pady=(7,0))
     window.protocol('WM_DELETE_WINDOW',close)
     window.bind('<Escape>',lambda _:close())
     window.update_idletasks()

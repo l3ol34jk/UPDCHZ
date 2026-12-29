@@ -2,7 +2,7 @@
 import tkinter as tk
 from tkinter import ttk
 from fluent_ui import BASE, INK, MUTED, GREEN, install_fluent, button, skin_caption
-from app_identity import _icon, VERSION, AUTHOR
+from app_identity import _icon, _dialog_font, _dialog_scale, _dialog_styles, VERSION, AUTHOR
 
 
 def prompt(activation, ico_text):
@@ -10,28 +10,34 @@ def prompt(activation, ico_text):
     root.withdraw()
     try:
         install_fluent(root)
+        _dialog_styles(root)
         root.title('UPDCHZ · Первичная активация')
         root.resizable(False, False)
         card = ttk.Frame(root, style='Card.TFrame', padding=22)
         card.pack(fill='both', expand=True, padx=7, pady=7)
-        header = ttk.Frame(card)
+        header = tk.Frame(card,background='#102E4D',padx=12,pady=9)
         header.pack(fill='x', pady=(0, 15))
-        logo = _icon(root, ico_text, 48)
-        label = ttk.Label(header, image=logo, text='' if logo else '✓')
+        logo = _icon(root, ico_text, round(48*_dialog_scale(root)))
+        if logo is not None:
+            root.iconphoto(True,logo)
+        label = tk.Label(header, image=logo, text='' if logo else '✓',
+                         background='#102E4D',foreground='#FFDC24')
         label.image = logo
         label.pack(side='left', padx=(0, 12))
-        title = ttk.Frame(header)
+        title = tk.Frame(header,background='#102E4D')
         title.pack(side='left')
-        ttk.Label(title, text=f'UPDCHZ {VERSION}', font=('Segoe UI',18,'bold'), foreground=GREEN).pack(anchor='w')
-        ttk.Label(title, text='Первичная активация', foreground=MUTED).pack(anchor='w')
+        tk.Label(title, text=f'UPDCHZ {VERSION}', font=_dialog_font(root,24,'bold'),
+                 foreground='#FFFFFF',background='#102E4D').pack(anchor='w')
+        tk.Label(title, text='Первичная активация', font=_dialog_font(root,14),
+                 foreground='#D5E7F7',background='#102E4D').pack(anchor='w')
         ttk.Separator(card).pack(fill='x', pady=(0,14))
-        ttk.Label(card, text='Добро пожаловать!', font=('Segoe UI',15,'bold')).pack(anchor='w')
-        ttk.Label(card, text='Для начала работы введите пароль доступа.').pack(anchor='w', pady=(4,10))
+        ttk.Label(card, text='Добро пожаловать!', font=_dialog_font(root,20,'bold')).pack(anchor='w')
+        ttk.Label(card, text='Для начала работы введите пароль доступа.',font=_dialog_font(root,14)).pack(anchor='w', pady=(4,10))
         password = tk.StringVar(master=root)
-        entry = ttk.Entry(card, textvariable=password, show='•', width=34)
+        entry = ttk.Entry(card, textvariable=password, show='•', width=34, font=_dialog_font(root,16),style='Dialog.TEntry')
         entry.pack(fill='x', pady=(0, 7))
         notice = tk.StringVar(master=root, value=' ')
-        ttk.Label(card, textvariable=notice, foreground='#B42318', wraplength=320).pack(anchor='w', pady=(0,8))
+        ttk.Label(card, textvariable=notice, foreground='#B42318', font=_dialog_font(root,13),wraplength=320).pack(anchor='w', pady=(0,8))
         result = False
         pending = None
         def close():
@@ -68,9 +74,9 @@ def prompt(activation, ico_text):
                 activate.state(['disabled'])
                 notice.set('Проверка…')
                 pending = root.after(30, verify)
-        activate = button(card, 'Активировать программу', command=submit, style='Green.TButton')
+        activate = button(card, 'Активировать программу', command=submit, style='ActivatePrimary.Green.TButton')
         activate.pack(fill='x')
-        ttk.Label(card, text=f'Автор: {AUTHOR} · 2026', foreground=MUTED, font=('Segoe UI',9)).pack(pady=(13,0))
+        ttk.Label(card, text=f'Автор: {AUTHOR} · 2026', foreground=MUTED, font=_dialog_font(root,12)).pack(pady=(13,0))
         root.bind('<Return>', submit)
         root.bind('<Escape>', lambda _:close())
         root.protocol('WM_DELETE_WINDOW', close)
@@ -78,6 +84,7 @@ def prompt(activation, ico_text):
         w,h=root.winfo_reqwidth(),root.winfo_reqheight()
         root.geometry(f'{w}x{h}+{max(0,(root.winfo_screenwidth()-w)//2)}+{max(0,(root.winfo_screenheight()-h)//2)}')
         root.deiconify()
+        root.update_idletasks()
         skin_caption(root)
         entry.focus_set()
         root.mainloop()
