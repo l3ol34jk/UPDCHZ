@@ -306,6 +306,7 @@ def build_gismt_panel(parent):
     ttk.Label(chooser,text='КИЗ').pack(side='left',padx=4)
     history_combo = ttk.Combobox(chooser, state='readonly', width=25)
     history_combo.pack(side='left',fill='x',expand=True)
+    product_button=ttk.Button(chooser,text='О товаре',style='Compact.TButton')
     from history_status import CurrentStatus
     current_status=CurrentStatus(history_panel)
     current_status.pack(fill='x',padx=4,pady=(0,4))
@@ -313,6 +314,7 @@ def build_gismt_panel(parent):
     history_table = HistoryTable(history_panel)
     history_table.pack(fill='both',expand=True,padx=4,pady=(0,3))
     def show_history_message(message):
+        product_button.pack_forget()
         history_table.show_message(message)
     show_history_message('Добавьте КИЗ или КИТУ и нажмите «Проверить коды».')
     mode = 'status'
@@ -329,9 +331,11 @@ def build_gismt_panel(parent):
         if compact!=compact_history:
             compact_history=compact
             if compact:
+                title.pack_forget()
                 editor.pack_forget()
                 options.pack_forget()
             else:
+                title.pack(before=fields,fill='x',pady=(0,2))
                 options.pack(after=fields,fill='x',pady=(0,2))
                 editor.pack(fill='both',expand=True)
         if visible != view:
@@ -388,7 +392,7 @@ def build_gismt_panel(parent):
     def upper_minimum():
         # Fixed controls, all pack margins, and two visible text lines.
         if compact_history:
-            return sum(w.winfo_reqheight() for w in (title,fields,tools))+30
+            return sum(w.winfo_reqheight() for w in (fields,tools))+25
         return sum(w.winfo_reqheight() for w in (title,fields,options,tools))+(line if visible=='history' else 2*line)+39
     def lower_minimum():
         # Reserve font-aware rows even when the status card is temporarily hidden.
@@ -767,7 +771,8 @@ def build_gismt_panel(parent):
             else:
                 history_table.show_rows(rows)
                 if rows[0].product:
-                    current_status.owner.configure(text=current_status.owner.cget('text')+'\n'+rows[0].product[:130]+('…' if len(rows[0].product)>130 else ''))
+                    product_button.configure(command=lambda:messagebox.showinfo('Карточка товара',rows[0].product,parent=win))
+                    product_button.pack(side='right',padx=3)
             current_status.set_notice('История недоступна для сопоставления.' if error else
                                       ' '.join(filter(None,(history_notice(mark.get('status') if mark else None,rows),getattr(report,'packing_warning','')))))
             history_panel.after_idle(lambda: show_panel('history') if visible=='history' else limit_sash())

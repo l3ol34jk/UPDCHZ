@@ -95,9 +95,9 @@ class HistoryTable(ttk.Frame):
         self._rendered_width=w
         self.footer.configure(wraplength=max(100,w))
         # Reserve practical widths; wrap company names and long document numbers.
-        date=max(self.strong.measure(HEADERS[0])+16,self.normal.measure('25.12.2026')+18)
+        date=max(self.strong.measure(HEADERS[0])+24,self.normal.measure('00:00:00 МСК')+25)
         op=max(self.strong.measure(HEADERS[1])+20,int(w*.23))
-        doc=max(self.strong.measure(HEADERS[3])+20,int(w*.16))
+        doc=max(self.strong.measure(HEADERS[3])+24,int(w*.16))
         participants=max(50,w-date-op-doc)
         xs=[0,date,date+op,date+op+participants,w]
         hh=max(30,self.strong.metrics('linespace')+13)
@@ -126,7 +126,14 @@ class HistoryTable(ttk.Frame):
             if row.doc_id:
                 short=row.doc_id if len(row.doc_id)<=12 else row.doc_id[:8]+'…'
                 doc=(doc+'\n' if doc!='—' else '')+'ID '+short
-            fields=(row.moment or row.date,row.operation,row.participants,doc)
+            moment=row.moment or row.date
+            if moment.endswith(' МСК'):
+                moment=moment[:-4].replace(' ','\n',1)
+                if self.normal.measure('00:00:00 МСК')<=date-22:
+                    moment+=' МСК'
+                else:
+                    moment+=' мск'
+            fields=(moment,row.operation,row.participants,doc)
             ids=[]
             for i,value in enumerate(fields):
                 # Canvas computes actual multiline layout; no company names truncated.

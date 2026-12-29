@@ -39,7 +39,7 @@ def product_info(mark, events):
     return ' · '.join(filter(None,(
         'Радиоэлектронная продукция' if group.lower()=='radio' else group,
         {'UNIT':'Единица товара','GROUP':'Групповая упаковка','SET':'Набор'}.get(pack,pack),
-        mark.get('product',''))))
+        mark.get('product','') if mark.get('product')!='Не найдено' else '')))
 
 
 def enrich(row,event,kind,product):
