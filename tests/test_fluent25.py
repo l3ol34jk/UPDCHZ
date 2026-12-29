@@ -65,6 +65,8 @@ class Fluent25(unittest.TestCase):
         docs['demo2']['body']['sellerInfo']['name']='ООО Альфа'
         docs['demo2']['body']['buyerInfo']['name']='ООО Бета'
         def post(url,**kw):
+            if url.endswith("/history/list"):
+                return Resp({"cisAggregation":[]})
             if url.endswith('/history'):
                 return Resp(events if kw['params']['cis']==KI1 else [])
             return old_post(url,**kw)

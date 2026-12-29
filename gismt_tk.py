@@ -686,6 +686,47 @@ def build_gismt_panel(parent):
                 win.after(120,poll)
         poll()
 
+    def inspect_package(package):
+        if busy or session is None or cached is None:
+            return
+        auth=session
+        def read_children():
+            try:
+                state=TrueApiReader(auth).read([package])[package]
+                return state.children
+            finally:
+                auth.http.close()
+        def display(children):
+            status.set('Запрос состава завершён.')
+            if children is None:
+                messagebox.showinfo('КИТУ','ГИС МТ не подтвердила состав упаковки.',parent=win)
+                return
+            from tkinter.scrolledtext import ScrolledText
+            dialog=tk.Toplevel(win)
+            dialog.title('Текущий состав КИТУ')
+            dialog.transient(win)
+            ttk.Label(dialog,text=package+'  ·  Прямых вложений: '+str(len(children))).pack(anchor='w',padx=10,pady=6)
+            ttk.Label(dialog,text='На момент запроса. Исторический состав мог отличаться.').pack(anchor='w',padx=10)
+            box=ScrolledText(dialog,width=60,height=16,wrap='none')
+            box.pack(fill='both',expand=True,padx=10,pady=8)
+            offset=0
+            def page(start):
+                nonlocal offset
+                offset=max(0,min(start,((max(1,len(children))-1)//250)*250))
+                box.configure(state='normal')
+                box.delete('1.0','end')
+                box.insert('1.0','\n'.join(children[offset:offset+250]) or 'Вложений нет')
+                box.configure(state='disabled')
+                info.configure(text=f'{offset+1 if children else 0}–{min(offset+250,len(children))} из {len(children)}')
+            info=ttk.Label(dialog)
+            info.pack(side='left',padx=10)
+            ttk.Button(dialog,text='Назад',command=lambda:page(offset-250)).pack(side='left')
+            ttk.Button(dialog,text='Далее',command=lambda:page(offset+250)).pack(side='left')
+            dialog.bind('<Escape>',lambda e:dialog.destroy())
+            page(0)
+        status.set('Запрашиваю текущий состав КИТУ…')
+        execute(read_children,display,'Не удалось получить состав КИТУ.')
+    history_table.open_package=inspect_package
     displayed_history = None
     def fetch_selected_history(event=None, *, reuse=False):
         nonlocal displayed_history
@@ -720,13 +761,15 @@ def build_gismt_panel(parent):
         def completed(value):
             nonlocal displayed_history
             rows, error = value
-            displayed_history=(id(report),code) if not error else None
+            displayed_history=(id(report),code) if not error and not getattr(report,'packing_warning','') else None
             if error or not rows:
                 history_table.show_message(error or 'Доступных событий нет. Это не означает, что движения не было.')
             else:
                 history_table.show_rows(rows)
+                if rows[0].product:
+                    current_status.owner.configure(text=current_status.owner.cget('text')+'\n'+rows[0].product[:130]+('…' if len(rows[0].product)>130 else ''))
             current_status.set_notice('История недоступна для сопоставления.' if error else
-                                      history_notice(mark.get('status') if mark else None,rows))
+                                      ' '.join(filter(None,(history_notice(mark.get('status') if mark else None,rows),getattr(report,'packing_warning','')))))
             history_panel.after_idle(lambda: show_panel('history') if visible=='history' else limit_sash())
             bar.configure(value=100)
             status.set(error or f'Доступных событий: {len(rows)}. Статусы и Excel сохранены.')

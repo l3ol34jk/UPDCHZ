@@ -459,6 +459,8 @@ class CodeState:
     gtin: str | None
     note: str = ""
     product: str = ""
+    group: str = ""
+    pack: str = ""
 
 
 @dataclass
@@ -543,6 +545,7 @@ class TrueApiReader:
                          owner_name=info.get("ownerName") or None,
                          parent=parent, children=children,
                          gtin=info.get("gtin") or None,
+                         group=str(info.get("productGroup") or ""), pack=str(info.get("packageType") or ""),
                          product=str(info.get("productName") or row.get("productName") or "").strip(),
                          note="" if status else "В ответе нет подтверждённого статуса")
 
@@ -743,7 +746,7 @@ class TrueApiReader:
 
     @staticmethod
     def _mark(result, code, state, parent, path):
-        result.marks.append(dict(km=code, gtin=code[2:16], product=state.product, status=state.status,
+        result.marks.append(dict(km=code, gtin=code[2:16], product=state.product, group=state.group, pack=state.pack, status=state.status,
             status_ru=state.status_ru, owner_inn=state.owner_inn, owner_name=state.owner_name,
             parent_sscc=parent, path=path, verified=state.status not in (None, "NOT_FOUND"),
             note=state.note))

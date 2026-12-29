@@ -4,7 +4,7 @@ from tkinter import ttk, font, messagebox
 from rounded_ui import round_rect
 from fluent_ui import SURFACE, INK, MUTED, ROW, SELECTED, HEADER, BORDER
 
-HEADERS=('Дата','Операция','Кто → Кому передал','УПД')
+HEADERS=('Дата и время','Операция / статус','Участники / КИТУ','УПД / ID')
 PALETTE={
     'ok':('#D7F0DA','#14552D'),
     'warn':('#FFF1BD','#825600'),
@@ -16,6 +16,7 @@ PALETTE={
 class HistoryTable(ttk.Frame):
     def __init__(self,parent):
         super().__init__(parent)
+        self.open_package=None
         self.rows=[]
         self.message=tk.StringVar(master=self,value='')
         self.selected=None
@@ -48,6 +49,8 @@ class HistoryTable(ttk.Frame):
         menu=tk.Menu(self,tearoff=False)
         menu.add_command(label='Подробности события',command=self.details)
         menu.add_command(label='Копировать событие',command=self.copy)
+        menu.add_command(label='Копировать КИТУ',command=self.copy_package)
+        menu.add_command(label='Текущий состав КИТУ',command=self.composition)
         self.canvas.bind('<Button-3>',lambda e:(self._select(e),menu.tk_popup(e.x_root,e.y_root)))
         self._pending=None
         self._rendered_width=None
@@ -92,15 +95,20 @@ class HistoryTable(ttk.Frame):
         self._rendered_width=w
         self.footer.configure(wraplength=max(100,w))
         # Reserve practical widths; wrap company names and long document numbers.
-        date=max(self.strong.measure('Дата')+16,self.normal.measure('25.12.2026')+18)
-        op=max(self.strong.measure('Операция')+20,int(w*.23))
-        doc=max(self.strong.measure('УПД')+20,int(w*.16))
+        date=max(self.strong.measure(HEADERS[0])+16,self.normal.measure('25.12.2026')+18)
+        op=max(self.strong.measure(HEADERS[1])+20,int(w*.23))
+        doc=max(self.strong.measure(HEADERS[3])+20,int(w*.16))
         participants=max(50,w-date-op-doc)
         xs=[0,date,date+op,date+op+participants,w]
         hh=max(30,self.strong.metrics('linespace')+13)
         self.header.configure(height=hh)
         self.header.delete('all')
         round_rect(self.header,1,1,w-1,hh-1,r=7,fill=HEADER,outline=BORDER)
+        if any(self.strong.measure(t)>xs[i+1]-xs[i]-18 for i,t in enumerate(HEADERS)):
+            hh=2*self.strong.metrics('linespace')+13
+            self.header.configure(height=hh)
+            self.header.delete('all')
+            round_rect(self.header,1,1,w-1,hh-1,r=7,fill=HEADER,outline=BORDER)
         for i,title in enumerate(HEADERS):
             self.header.create_text(xs[i]+9,hh/2,text=title,font=self.strong,fill=INK,
                                     anchor='w',width=max(10,xs[i+1]-xs[i]-18))
@@ -114,7 +122,11 @@ class HistoryTable(ttk.Frame):
             self.scroll.set(0,1)
             return
         for n,row in enumerate(self.rows):
-            fields=(row.date,row.operation,row.participants,row.number)
+            doc=row.number
+            if row.doc_id:
+                short=row.doc_id if len(row.doc_id)<=12 else row.doc_id[:8]+'…'
+                doc=(doc+'\n' if doc!='—' else '')+'ID '+short
+            fields=(row.moment or row.date,row.operation,row.participants,doc)
             ids=[]
             for i,value in enumerate(fields):
                 # Canvas computes actual multiline layout; no company names truncated.
@@ -181,7 +193,21 @@ class HistoryTable(ttk.Frame):
 
     def details(self):
         if self.selected is not None and 0<=self.selected<len(self.rows):
-            messagebox.showinfo('Подробности события',self.rows[self.selected].details,parent=self)
+            row=self.rows[self.selected]
+            panel=tk.Toplevel(self)
+            panel.title('Подробности события')
+            panel.transient(self.winfo_toplevel())
+            from tkinter.scrolledtext import ScrolledText
+            body=ScrolledText(panel,width=58,height=15,font=('Segoe UI',10),wrap='word',padx=10,pady=8)
+            body.pack(fill='both',expand=True)
+            body.insert('1.0',row.details)
+            body.configure(state='disabled')
+            if row.package:
+                ttk.Button(panel,text='Копировать КИТУ',command=lambda:self._clip(row.package)).pack(side='left')
+                ttk.Button(panel,text='Текущий состав КИТУ',command=lambda:self._open(row)).pack(side='left')
+            if row.doc_id:
+                ttk.Button(panel,text='Копировать ID',command=lambda:self._clip(row.doc_id)).pack(side='right')
+            panel.bind('<Escape>',lambda e:panel.destroy())
         return 'break'
 
     def copy(self):
@@ -189,3 +215,21 @@ class HistoryTable(ttk.Frame):
             self.clipboard_clear()
             self.clipboard_append(self.rows[self.selected].details)
         return 'break'
+
+    def _clip(self,value):
+        self.clipboard_clear()
+        self.clipboard_append(value)
+
+    def copy_package(self):
+        if self.selected is not None and self.rows[self.selected].package:
+            self._clip(self.rows[self.selected].package)
+
+    def _open(self,row):
+        if self.open_package and row.package and any(r is row for r in self.rows):
+            self.open_package(row.package)
+        else:
+            messagebox.showinfo('Состав','Выберите актуальную строку с КИТУ.',parent=self)
+
+    def composition(self):
+        if self.selected is not None:
+            self._open(self.rows[self.selected])

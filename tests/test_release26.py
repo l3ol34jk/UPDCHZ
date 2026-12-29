@@ -16,6 +16,8 @@ class History26(unittest.TestCase):
         reader,http=make_reader({KI1:item(KI1,status='RETIRED')})
         oldpost,oldget=http.post,http.get
         def post(url,**kw):
+            if url.endswith("/history/list"):
+                return Resp({"cisAggregation":[]})
             return Resp(events) if url.endswith('/history') else oldpost(url,**kw)
         def get(url,**kw):
             return (docs or Resp({},403)) if '/doc/' in url else oldget(url,**kw)
