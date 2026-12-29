@@ -668,13 +668,13 @@ def export(folder, output=None, warn=warn, selected=None, progress=None, on_save
 
 
 def setup_windows(root):
-    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.7.exe."""
+    """Устанавливаем значок окна и создаём ярлык для запуска через UPDCHZ_v2.8.exe."""
     import base64
     import subprocess
 
     folder = Path(os.environ["LOCALAPPDATA"]) / "UPDCHZ"
     folder.mkdir(parents=True, exist_ok=True)
-    icon = folder / "UPDCHZ_v2.7.ico"
+    icon = folder / "UPDCHZ_v2.8.ico"
     data = base64.b64decode(ICON_DATA)
     if not icon.exists() or icon.read_bytes() != data:
         icon.write_bytes(data)
@@ -682,7 +682,7 @@ def setup_windows(root):
     root.iconbitmap(default=str(icon))
 
     script = APP_PATH
-    marker = folder / "shortcut_v2.7.txt"
+    marker = folder / "shortcut_v2.8.txt"
     if marker.is_file() and marker.read_text(encoding="utf-8") == str(script):
         return
     env = dict(os.environ, UPD_SCRIPT=str(script), UPD_ICON=str(icon),
@@ -691,17 +691,17 @@ def setup_windows(root):
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$link = Join-Path $desktop 'UPDCHZ 2.7.lnk'
+$link = Join-Path $desktop 'UPDCHZ 2.8.lnk'
 $shortcut = $shell.CreateShortcut($link)
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.7.ico*')) {
+if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $env:UPD_SCRIPT) -and ($shortcut.IconLocation -notlike '*UPDCHZ_v2.8.ico*')) {
     $index = 2
     do {
-        $link = Join-Path $desktop ("UPDCHZ 2.7 ({0}).lnk" -f $index)
+        $link = Join-Path $desktop ("UPDCHZ 2.8 ({0}).lnk" -f $index)
         $index++
     } while (Test-Path -LiteralPath $link)
     $shortcut = $shell.CreateShortcut($link)
 }
-$shortcut.Description = 'UPDCHZ 2.7'
+$shortcut.Description = 'UPDCHZ 2.8'
 $shortcut.TargetPath = $env:UPD_SCRIPT
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $env:UPD_DIR
@@ -733,7 +733,7 @@ def window():
 
     if os.name == "nt":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.7")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UPDCHZ.v2.8")
     root = tk.Tk()
     font = ("Segoe UI", 10)
     from fluent_ui import install_fluent, button as make_button, skin_caption, SURFACE, INK
@@ -745,10 +745,10 @@ def window():
             setup_windows(root)
         except (OSError, KeyError, subprocess.SubprocessError, tk.TclError) as error:
             messagebox.showwarning("Оформление УПД",
-                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.7.exe.\n"
+                "Не удалось настроить значок или ярлык. Приложение доступно через UPDCHZ_v2.8.exe.\n"
                 + (str(error) if isinstance(error, (OSError, tk.TclError)) else type(error).__name__),
                 parent=root)
-    root.title("UPDCHZ 2.7 · УПД и проверка КМ")
+    root.title("UPDCHZ 2.8 · УПД и проверка КМ")
     root.after_idle(lambda: skin_caption(root))
     # Respect the work area: a longer history warning must never push the
     # footer below the bottom of a small monitor.
@@ -913,6 +913,10 @@ def window():
 
 
 def main():
+    if getattr(sys, "frozen", False):
+        from activation import ensure_activation
+        if not ensure_activation(APP_PATH, ICON_DATA):
+            return 1
     if len(sys.argv) == 1:
         window()
         return
@@ -1647,4 +1651,4 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 """
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

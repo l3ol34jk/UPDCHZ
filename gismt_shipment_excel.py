@@ -11,7 +11,7 @@ from report_names import shipment_groups, shipment_key
 
 from gismt_outline import tone
 
-TITLE = 'UPDCHZ 2.7   /   Проверка КМ'
+TITLE = 'UPDCHZ 2.8   /   Проверка КМ'
 HEADERS = ('КИЗ', 'Артикул', 'Наименование товара', 'Статус КМ',
            'Текущий владелец', '№ УПД от нас', 'Дата УПД', 'Кому отгрузили')
 WIDTHS = (43, 19, 40, 23, 31, 26, 17, 31)

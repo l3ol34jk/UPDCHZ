@@ -1,4 +1,10 @@
-# UPDCHZ 2.7
+# UPDCHZ 2.8
+
+## Новое в 2.8
+
+- «О программе»: назначение, четыре основные функции, автор и контакты. Короткая демонстрационная анимация УПД / ZIP → КИЗ / КИТУ → ГИС МТ → Excel; повтор по кнопке. Не запускает запросы или обработку файлов. Таймер завершается по окончании или закрытии окна.
+- Персональный EXE запрашивает пароль при первом открытии; после успешной активации сохраняется локальная запись Windows DPAPI для текущего пользователя и компьютера. Интернет не нужен. При переносе на другое рабочее место потребуется повторная активация. Исходники открыты: это базовое препятствие для случайного запуска, не лицензирование или защита от декомпиляции. Пароль и его проверочное значение отсутствуют в Git, CI и общедоступном артефакте. Публичный сборочный шаблон EXE без персонализации не запускается; режим запуска из исходников оставлен для разработки.
+- Функции проверки КМ, сравнения, выгрузки и работы с УКЭП не изменены.
 
 ## Новое в 2.7
 
@@ -66,5 +72,5 @@
 ```powershell
 python -m pip install -r requirements.txt
 python -X utf8 -m unittest discover -s tests
-python -m PyInstaller --clean --onefile --windowed --icon upd.ico --name UPDCHZ_v2.7 --hidden-import win32com.client --hidden-import win32event --hidden-import win32api --hidden-import winerror UPDCHZ.pyw
+python -m PyInstaller --clean --onefile --windowed --icon upd.ico --name UPDCHZ_v2.8 --hidden-import win32com.client --hidden-import win32event --hidden-import win32api --hidden-import winerror --hidden-import win32crypt UPDCHZ.pyw
 ```

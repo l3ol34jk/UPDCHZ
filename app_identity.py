@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 from fluent_ui import BASE, SURFACE, INK, MUTED, BORDER, GREEN, button, skin_caption
 
-VERSION = '2.7'
+VERSION = '2.8'
 AUTHOR = 'Потапов Владимир'
 EMAIL = 'potapovtlt@yandex.ru'
 TELEGRAM = '+7 916 215-04-43'
@@ -146,6 +146,119 @@ def show_splash(root,ico_text):
         return Splash(root,ico_text)
 
 
+class ConversionDemo(ttk.Frame):
+    """Four-stage illustration; runs only while About is visible."""
+    LABELS=('УПД / ZIP','КИЗ / КИТУ','ГИС МТ','Excel')
+    MESSAGES=('Распаковываем УПД…','Извлекаем коды маркировки…',
+              'Получаем сведения из ГИС МТ…','Формируем таблицу Excel…')
+    DONE='✓  Готово! Из УПД — в порядок.'
+    COLORS=('#E9B832','#3779BD','#3779BD',GREEN)
+    LIGHT=('#FFF3CE','#E2EFFD','#E2EFFD','#DCF4E7')
+    DURATION=4.0
+
+    def __init__(self,parent,width):
+        super().__init__(parent)
+        self._job=None
+        self._running=False
+        self._last=None
+        self.width=width
+        self.height=max(80,round(90*_scale(self)))
+        self.canvas=tk.Canvas(self,width=width,height=self.height,
+                              background='#F0F6FD',highlightthickness=0,bd=0)
+        self.canvas.pack(fill='x')
+        self.canvas.bind('<Configure>',self._layout)
+        line=ttk.Frame(self)
+        line.pack(fill='x',pady=(5,0))
+        self.message=tk.StringVar(master=self)
+        ttk.Label(line,textvariable=self.message,foreground=GREEN,font=('Segoe UI',9,'bold')).pack(side='left',fill='x',expand=True)
+        button(line,'↻ Повторить анимацию',command=self.restart).pack(side='right')
+        self.bind('<Destroy>',self._on_destroy,add='+')
+        self._layout()
+        self.restart()
+
+    def _layout(self,event=None):
+        c=self.canvas
+        w=event.width if event else self.width
+        h=event.height if event else self.height
+        c.delete('all')
+        self.centers=[w*(i+.5)/4 for i in range(4)]
+        self.top=h*.36
+        r=min(w/13,h*.29)
+        self.nodes=[]
+        self.glyphs=[]
+        self.links=[]
+        for i in range(3):
+            x1,x2=self.centers[i:i+2]
+            self.links.append(c.create_line(x1+r+3,self.top,x2-r-5,self.top,
+                fill=BORDER,width=2,arrow='last',arrowshape=(7,8,3)))
+        for i,x in enumerate(self.centers):
+            self.nodes.append(c.create_oval(x-r,self.top-r,x+r,self.top+r,
+                fill=self.LIGHT[i],outline=BORDER,width=1))
+            self.glyphs.append(c.create_text(x,self.top,text=('ZIP','≡','ЧЗ','X')[i],
+                font=('Segoe UI',12,'bold'),fill=MUTED))
+            c.create_text(x,h*.75,text=self.LABELS[i],font=('Segoe UI',9,'bold'),fill=INK)
+        self.track=c.create_rectangle(12,h-5,w-12,h-2,fill='#D4E3F2',outline='')
+        self.bar=c.create_rectangle(12,h-5,12,h-2,fill=GREEN,outline='')
+        self.dot=c.create_oval(0,0,0,0,fill=GREEN,outline='',state='hidden')
+        self._cw=w
+        self._ch=h
+        self._last=None
+        self._draw(getattr(self,'_phase',0.0))
+
+    def _draw(self,phase):
+        self._phase=phase
+        c=self.canvas
+        stage=min(3,int(phase*4))
+        done=phase>=1
+        if self._last!=(stage,done):
+            for i,node in enumerate(self.nodes):
+                active=i<=stage
+                c.itemconfigure(node,fill=self.COLORS[i] if active else self.LIGHT[i],
+                                    outline=self.COLORS[i] if active else BORDER)
+                c.itemconfigure(self.glyphs[i],fill='#FFFFFF' if active else MUTED)
+            for i,link in enumerate(self.links):
+                c.itemconfigure(link,fill=GREEN if i<stage or done else BORDER)
+            self.message.set(self.DONE if done else self.MESSAGES[stage])
+            self._last=(stage,done)
+        h,w=self._ch,self._cw
+        c.coords(self.bar,12,h-5,12+(w-24)*phase,h-2)
+        if done:
+            c.itemconfigure(self.dot,state='hidden')
+        else:
+            x=self.centers[0]+(self.centers[-1]-self.centers[0])*phase
+            y=h*.055
+            c.coords(self.dot,x-3,y-3,x+3,y+3)
+            c.itemconfigure(self.dot,state='normal')
+
+    def restart(self):
+        self.stop()
+        self._running=True
+        self._start=time.monotonic()
+        self._last=None
+        self._tick()
+
+    def _tick(self):
+        self._job=None
+        if not self._running:
+            return
+        phase=min(1.,(time.monotonic()-self._start)/self.DURATION)
+        self._draw(phase)
+        if phase>=1:
+            self._running=False
+        else:
+            self._job=self.after(65,self._tick)
+
+    def stop(self):
+        self._running=False
+        if self._job is not None:
+            self.after_cancel(self._job)
+            self._job=None
+
+    def _on_destroy(self,event):
+        if event.widget is self:
+            self.stop()
+
+
 def show_about(root,ico_text):
     old=getattr(root,'_upd_about',None)
     if old is not None and old.winfo_exists():
@@ -158,28 +271,75 @@ def show_about(root,ico_text):
     window.transient(root)
     window.configure(background=BASE)
     window.resizable(False,False)
-    card=ttk.Frame(window,style='Card.TFrame',padding=18)
-    card.pack(fill='both',expand=True,padx=6,pady=6)
-    header=ttk.Frame(card)
-    header.pack(fill='x',pady=(0,12))
-    image=_icon(window,ico_text,round(46*_scale(window)))
-    logo=ttk.Label(header,image=image,text='' if image else '✓')
+    s=_scale(window)
+    w=min(round(600*s),window.winfo_screenwidth()-44)
+    w=max(340,w)
+    outer=ttk.Frame(window,style='Background.TFrame',padding=6)
+    outer.pack(fill='both',expand=True)
+    # A scrollable card keeps every contact and the close button accessible
+    # even on a short screen or with Windows display scaling enabled.
+    viewport=tk.Canvas(outer,width=w,background=SURFACE,bd=0,highlightthickness=0)
+    viewport.pack(side='left',fill='both',expand=True)
+    scroll=ttk.Scrollbar(outer,orient='vertical',command=viewport.yview)
+    viewport.configure(yscrollcommand=scroll.set)
+    card=ttk.Frame(viewport,style='Card.TFrame',padding=12)
+    inner=viewport.create_window(0,0,anchor='nw',window=card,width=w)
+    def reflow(event=None):
+        viewport.configure(scrollregion=viewport.bbox('all'))
+    card.bind('<Configure>',reflow)
+    viewport.bind('<Configure>',lambda e:viewport.itemconfigure(inner,width=e.width))
+    def wheel(event):
+        viewport.yview_scroll(-int(event.delta/120) if event.delta else 0,'units')
+    window.bind('<MouseWheel>',wheel)
+    header=tk.Frame(card,background='#102E4D',padx=14,pady=10)
+    header.pack(fill='x',pady=(0,10))
+    image=_icon(window,ico_text,round(48*s))
+    logo=tk.Label(header,image=image,text='' if image else '✓',background='#102E4D',foreground='#FFDC24')
     logo.image=image
     logo.pack(side='left',padx=(0,12))
-    name=ttk.Frame(header)
-    name.pack(side='left')
-    ttk.Label(name,text=f'UPDCHZ {VERSION}',font=('Segoe UI',18,'bold'),foreground=GREEN).pack(anchor='w')
-    ttk.Label(name,text='УПД и проверка кодов маркировки',foreground=MUTED).pack(anchor='w')
-    ttk.Separator(card).pack(fill='x',pady=6)
-    ttk.Label(card,text='Автор и разработчик',foreground=MUTED).pack(anchor='w')
-    ttk.Label(card,text=AUTHOR,font=('Segoe UI',15,'bold')).pack(anchor='w',pady=(0,12))
+    name=tk.Frame(header,background='#102E4D')
+    name.pack(side='left',fill='x',expand=True)
+    tk.Label(name,text=f'UPDCHZ {VERSION}',font=('Segoe UI',18,'bold'),
+        foreground='white',background='#102E4D').pack(anchor='w')
+    tk.Label(name,text='Автоматизация работы с кодами маркировки',font=('Segoe UI',10),
+        foreground='#D5E7F7',background='#102E4D',wraplength=max(200,w-110),justify='left').pack(anchor='w')
+    window.demo=ConversionDemo(card,w-32)
+    window.demo.pack(fill='x',pady=(0,10))
+    ttk.Separator(card).pack(fill='x',pady=(0,8))
+    ttk.Label(card,text='Для чего создана программа?',font=('Segoe UI',13,'bold')).pack(anchor='w')
+    ttk.Label(card,text='UPDCHZ — инструмент автоматизации работы с товарной маркировкой, предназначенный для сокращения времени обработки УПД, проверки кодов и выявления расхождений при поставках.',
+        wraplength=w-36,justify='left').pack(anchor='w',pady=(4,9))
+    features=ttk.Frame(card)
+    features.pack(fill='x')
+    for col in range(2):
+        features.columnconfigure(col,weight=1,uniform='feature')
+    texts=(
+        ('Извлечение КИЗ и КИТУ','Массовая обработка УПД и ZIP-архивов.'),
+        ('Проверка в «Честном знаке»','Статусы, владельцы, история движения и сведения об отгрузках.'),
+        ('Сравнение кодов маркировки','Выявление пересорта, расхождений и дубликатов.'),
+        ('Формирование Excel','Структурированные отчёты для дальнейшей работы.'),
+    )
+    for i,(title,desc) in enumerate(texts):
+        frame=ttk.Frame(features,padding=(4,3))
+        frame.grid(row=i//2,column=i%2,sticky='nsew',padx=2,pady=2)
+        ttk.Label(frame,text='✓  '+title,font=('Segoe UI',10,'bold'),foreground=GREEN,
+            wraplength=(w-55)//2,justify='left').pack(anchor='w')
+        ttk.Label(frame,text=desc,foreground=MUTED,font=('Segoe UI',9),
+            wraplength=(w-55)//2,justify='left').pack(anchor='w',pady=(2,0))
+    foot=tk.Frame(card,background='#E0F4E9',padx=10,pady=7)
+    foot.pack(fill='x',pady=(7,8))
+    for txt,font in (('Меньше ручной работы. Больше времени на решение задач.',('Segoe UI',10,'bold')),
+                     ('Программа анализирует данные ГИС МТ, не изменяя их.',('Segoe UI',9))):
+        tk.Label(foot,text=txt,font=font,foreground='#155937',background='#E0F4E9',
+                 wraplength=w-54,justify='left').pack(anchor='w')
+    ttk.Label(card,text='Автор и разработчик',foreground=MUTED,font=('Segoe UI',9)).pack(anchor='w')
+    ttk.Label(card,text=AUTHOR,font=('Segoe UI',14,'bold')).pack(anchor='w',pady=(0,4))
     notice=tk.StringVar(master=window,value='')
     def copy(value):
         window.clipboard_clear()
         window.clipboard_append(value)
         notice.set('Скопировано')
     def open_link(url):
-        # No network access on startup; browser only opens after an explicit click.
         import webbrowser
         try:
             if not webbrowser.open(url):
@@ -192,14 +352,25 @@ def show_about(root,ico_text):
         ('Email',EMAIL,lambda:open_link('mailto:'+EMAIL)),
         ('Telegram',TELEGRAM,lambda:copy(TELEGRAM)),
         ('GitHub','l3ol34jk/UPDCHZ',lambda:open_link(GITHUB)))):
-        ttk.Label(contact,text=label,foreground=MUTED).grid(row=row,column=0,sticky='w',padx=(0,10),pady=3)
-        button(contact,value,command=action).grid(row=row,column=1,sticky='ew',pady=3)
+        ttk.Label(contact,text=label,foreground=MUTED).grid(row=row,column=0,sticky='w',padx=(0,10),pady=1)
+        button(contact,value,command=action).grid(row=row,column=1,sticky='ew',pady=1)
     contact.columnconfigure(1,weight=1)
-    ttk.Label(card,textvariable=notice,foreground=GREEN,font=('Segoe UI',9)).pack(anchor='w',pady=3)
-    ttk.Separator(card).pack(fill='x',pady=6)
-    ttk.Label(card,text='© Владимир Потапов, 2026',foreground=MUTED,font=('Segoe UI',9)).pack(anchor='w')
-    button(card,'Закрыть',command=window.destroy,style='Green.TButton').pack(fill='x',pady=(10,0))
-    window.bind('<Escape>',lambda _:window.destroy())
+    bottom=ttk.Frame(card)
+    bottom.pack(fill='x',pady=(6,0))
+    ttk.Label(bottom,text='© Владимир Потапов, 2026',foreground=MUTED,font=('Segoe UI',9)).pack(side='left')
+    ttk.Label(bottom,textvariable=notice,foreground=GREEN,font=('Segoe UI',9)).pack(side='right')
+    def close():
+        window.demo.stop()
+        window.destroy()
+    button(card,'Закрыть',command=close,style='Green.TButton').pack(fill='x',pady=(7,0))
+    window.protocol('WM_DELETE_WINDOW',close)
+    window.bind('<Escape>',lambda _:close())
+    window.update_idletasks()
+    height=min(card.winfo_reqheight(),max(320,window.winfo_screenheight()-110))
+    viewport.configure(height=height)
+    if card.winfo_reqheight()>height:
+        scroll.pack(side='right',fill='y')
+    reflow()
     _center(window,root)
     window.deiconify()
     skin_caption(window)
